@@ -2,10 +2,15 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { HistoryTarget, HubApi } from '../core/types.ts';
 const api: HubApi = {
   snapshot: () => ipcRenderer.invoke('hub:snapshot'),
+  checkForAppUpdate: () => ipcRenderer.invoke('hub:update-check'),
+  downloadAppUpdate: () => ipcRenderer.invoke('hub:update-download'),
+  installAppUpdate: () => ipcRenderer.invoke('hub:update-install'),
   exportAccounts: () => ipcRenderer.invoke('hub:export-accounts'),
   importAccounts: () => ipcRenderer.invoke('hub:import-accounts'),
   run: (mode, ids, scope) => ipcRenderer.invoke('hub:run', mode, ids, scope),
   openIdentity: (id) => ipcRenderer.invoke('hub:open', id),
+  openProviderLogin: (identityId, provider) =>
+    ipcRenderer.invoke('hub:open-provider-login', identityId, provider),
   verify: (id) => ipcRenderer.invoke('hub:verify', id),
   recordManualCheckin: (id, cycleKey, result) =>
     ipcRenderer.invoke('hub:record-manual-checkin', id, cycleKey, result),

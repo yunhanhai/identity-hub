@@ -33,6 +33,8 @@
 
 首次登录在身份窗口中完成。Air Outer 的“退出后重新登录”使用该身份保存的第三方会话。登录需要密码、授权或验证时，在身份窗口处理后核验本次结果。设置为“接口自动签到”的 Air Outer 账号会跳过，并提示选择可用方式。
 
+在「浏览器身份」选中一个身份，可直接打开「Linux DO 登录」或「GitHub 登录」。同一身份可同时保留两个平台的登录。切换到另一个浏览器身份后，可以分别登录另一组账号。登录完成后关闭登录窗口，再从关联站点发起授权或核验。
+
 同一身份访问第二个站点时，GitHub 或 Linux DO 可以识别该身份在提供方已有的登录。新站点仍可能要求首次授权或二次验证。各个网站只能按浏览器域名规则使用自己的数据。其他登录提供方也可在网站原有的手动授权页面使用此隔离机制，专用自动登录目前支持 GitHub 和 Linux DO。
 
 身份的持久 Cookie、LocalStorage 与 IndexedDB 保存在本机。核验绑定时会写入浏览器会话，从托盘退出应用时也会等待会话保存。重启后可以继续使用有效会话。实际免登录时长取决于站点和登录提供方设置的有效期、退出及撤销策略。网站只签发临时会话时，重启后可能要求重新登录。
@@ -72,6 +74,18 @@ SuperAPI 的短期 Bearer 仅驻留自动执行页面的隔离 JavaScript 环境
 - 账号停用：短暂停用可暂停；长期不使用可归档，在“已归档”筛选中恢复。归档不释放 profile 空间，也不删除任何账号文件。
 - 新版会话诊断：仅检查公开状态；要验证登录请关闭身份窗口，执行核验绑定。
 
+## Windows 安装与更新
+
+从 [GitHub Releases](https://github.com/yunhanhai/identity-hub/releases) 下载 Windows x64 的 `identity-hub-*-x64-setup.exe` 并安装。安装后从开始菜单打开 Identity Hub。运行安装版无需安装 Node.js 或 pnpm。
+
+进入「签到设置 → 应用更新」，点击「检查更新」。发现新版后，可以下载更新，再点击「安装并重启」。更新文件从 GitHub Releases 获取。
+
+安装版默认使用 `%APPDATA%\Identity Hub\runtime`。如果在同一 Windows 用户下从源码版升级，可在彻底退出旧版后设置用户级 `IDENTITY_HUB_DATA_DIR`，让安装版直接继续使用原来的 SQLite 和浏览器会话。把下面的路径换成实际的旧 `runtime` 目录。设置生效后，从开始菜单重新启动。
+
+```powershell
+[Environment]::SetEnvironmentVariable('IDENTITY_HUB_DATA_DIR', 'D:\Projects\identity-hub\runtime', 'User')
+```
+
 ## 启动与开发
 
 需要 Windows、Node.js 22.19+ / 24+ 和 pnpm。当前使用 Node 26 和 pnpm 12 验证。以下命令在克隆后的仓库目录中运行。
@@ -98,6 +112,8 @@ pnpm format:check
 pnpm space:check
 ```
 
+执行 `pnpm package:win` 可生成 Windows x64 NSIS。发布资产在仓库同级目录的 `artifacts/release/<版本>`。GitHub Releases 的版本标签使用 `v<版本>`，同一发行版需要上传安装器、`.exe.blockmap` 和 `latest.yml`。
+
 test:e2e 检查模拟站点、存储隔离、窄窗口站点切换、托盘后台调度与退出。test:providers 用两个本地站点和一个测试授权服务检查跨站登录复用、财务与工作同时登录、窗口标题、关闭整款应用后的恢复以及旧版数据库升级，也覆盖各站点的签到协议。两套测试各自使用临时数据，运行结束后清理自己的目录。
 
 本地演示服务监听 127.0.0.1:48763，不作为远程控制接口；测试用 48764–48766。改变演示服务端口会改变网页 origin，仅在明确需要时设置 IDENTITY_HUB_DEMO_PORT。
@@ -113,7 +129,7 @@ identity-hub/
   artifacts/     验证摘要与接入记录
 ```
 
-复用现有 D 盘 pnpm store，没有为本轮新增 worktree、下载第二套浏览器或生成安装包。构建前空间检查：可再生项目数据 20 GiB 提醒、30 GiB 阻止；磁盘少于 3 GiB 也停止。计数按文件 ID 去重逻辑大小，不等于精确物理占用；共享 store、Git、Codex 快照与 runtime 单独管理。
+本项目复用 D 盘 pnpm store。构建前空间检查会在可再生项目数据达到 20 GiB 时提醒，达到 30 GiB 或磁盘剩余空间少于 3 GiB 时停止。计数按文件 ID 去重逻辑大小。共享 store、Git、Codex 快照与 runtime 单独管理。
 
 最多保留 40 个批次、每账号 90 个周期。可再生产物和测试截图已加入 .gitignore，运行目录在仓库外。不要将整个项目目录打包公开，尤其不要包含 runtime。
 
@@ -126,7 +142,7 @@ identity-hub/
 - AgentRouter 登录结果未明确带 checked_in: true 时，登录成功也不等于签到成功。
 - SuperAPI 如果采用不同的签到响应、需额外证明或 Turnstile，会暂停并要求人工处理。
 - 暂不保存网站密码、自动填写第三方密码或破解验证码；没有浏览器指纹伪装。
-- 归档是可恢复的管理动作，尚未提供永久账号/profile 删除或安装包。
+- 归档是可恢复的管理动作，尚未提供永久账号或浏览器身份删除。
 
 时钟测试覆盖午前、午后、跨日、随机间隔、站点冷却和重启续跑。Electron 使用本地站点检查按身份执行、重复点击、勾选补签，以及 Air Outer 的退出确认、重新授权和账号校验。运行联测后，结果写入仓库同级目录的 `artifacts/providers-verification.json` 与 `artifacts/verification.json`。
 

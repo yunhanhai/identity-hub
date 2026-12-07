@@ -583,6 +583,142 @@ try {
       });
     },
   );
+  await note('third-party login windows share only their selected browser identity', async () => {
+    const profiles = [
+      { id: a.identityId, name: '工作' },
+      { id: b.identityId, name: '财务' },
+    ];
+    const providers = [
+      { id: 'github', name: 'GitHub', url: 'https://github.com/login' },
+      { id: 'linuxdo', name: 'Linux DO', url: 'https://linux.do/login' },
+    ];
+    await app.evaluate((_, profiles) => {
+      const { remote } = globalThis.__hubTest;
+      for (const { id } of profiles) {
+        remote.session({ identityId: id }).protocol.handle(
+          'https',
+          () =>
+            new Response('<title>本地登录测试</title>', {
+              headers: { 'Content-Type': 'text/html' },
+            }),
+        );
+      }
+    }, profiles);
+    try {
+      for (const profile of profiles) {
+        await page
+          .getByRole('button', { name: new RegExp(`^${profile.name}\\s+\\d+ 个站点`) })
+          .click();
+        for (const { id, name, url } of providers) {
+          const action = page.getByRole('button', { name: `${name} 登录`, exact: true });
+          await waitFor(() => action.isEnabled());
+          await action.press('Enter');
+          await waitFor(() =>
+            app.evaluate(
+              (_, { identityId, provider, url }) => {
+                const window = globalThis.__hubTest.remote.providerWindows
+                  .get(identityId)
+                  ?.get(provider);
+                return (
+                  window?.webContents.getURL() === url && !window.webContents.isLoadingMainFrame()
+                );
+              },
+              { identityId: profile.id, provider: id, url },
+            ),
+          );
+        }
+      }
+      const details = await app.evaluate(
+        async (_, { profiles, providers }) => {
+          const { remote } = globalThis.__hubTest;
+          const detail = [];
+          for (const [index, profile] of profiles.entries()) {
+            const session = remote.session({ identityId: profile.id });
+            for (const { id, url } of providers) {
+              const window = remote.providerWindows.get(profile.id).get(id);
+              const web = window.webContents;
+              detail.push({
+                id: window.id,
+                sameSession: web.session === session && session.isPersistent(),
+                url: web.getURL(),
+                title: window.getTitle(),
+                bridge: await web.executeJavaScript('typeof window.hub'),
+              });
+              await session.cookies.set({ url, name: 'login_fixture', value: String(index) });
+            }
+          }
+          return detail;
+        },
+        { profiles, providers },
+      );
+      assert.equal(new Set(details.map((entry) => entry.id)).size, 4);
+      for (const [index, entry] of details.entries()) {
+        const { name, url } = providers[index % providers.length];
+        const profile = profiles[Math.floor(index / providers.length)];
+        assert.equal(entry.sameSession, true);
+        assert.equal(entry.url, url);
+        assert.equal(entry.title, `【${profile.name}】${name} · ${new URL(url).host}`);
+        assert.equal(entry.bridge, 'undefined');
+      }
+      assert.equal(
+        await app.evaluate(
+          async (_, { profileId, provider, originalWindow }) => {
+            const { remote } = globalThis.__hubTest;
+            await remote.openProviderLogin(profileId, provider);
+            return remote.providerWindows.get(profileId).get(provider).id === originalWindow;
+          },
+          { profileId: profiles[0].id, provider: providers[0].id, originalWindow: details[0].id },
+        ),
+        true,
+      );
+      const cookies = await app.evaluate(
+        async (_, { profiles, providers }) => {
+          const { remote } = globalThis.__hubTest;
+          return Promise.all(
+            profiles.map(({ id }) =>
+              Promise.all(
+                providers.map(async ({ url }) =>
+                  (
+                    await remote
+                      .session({ identityId: id })
+                      .cookies.get({ url, name: 'login_fixture' })
+                  ).map(({ value }) => value),
+                ),
+              ),
+            ),
+          );
+        },
+        { profiles, providers },
+      );
+      assert.deepEqual(cookies, [
+        [['0'], ['0']],
+        [['1'], ['1']],
+      ]);
+      const snap = await state();
+      assert.deepEqual(new Set(snap.openIdentityIds), new Set(profiles.map(({ id }) => id)));
+      assert.deepEqual(snap.openAccountIds, []);
+      const issue = await app.evaluate((_, accountId) => {
+        const { remote, store } = globalThis.__hubTest;
+        return remote.windowIssue(store.state.accounts.find(({ id }) => id === accountId));
+      }, a.id);
+      assert.match(issue, /关闭该浏览器身份的第三方登录窗口/);
+      await page.getByRole('button', { name: /工作\s*2 个站点/ }).click();
+    } finally {
+      await app.evaluate(
+        async (_, { profiles, providers }) => {
+          const { remote } = globalThis.__hubTest;
+          for (const { id } of profiles) {
+            for (const window of remote.providerWindows.get(id)?.values() ?? []) window.destroy();
+            const session = remote.session({ identityId: id });
+            session.protocol.unhandle('https');
+            for (const { url } of providers) await session.cookies.remove(url, 'login_fixture');
+          }
+        },
+        { profiles, providers },
+      );
+    }
+    assert.deepEqual((await state()).openIdentityIds, []);
+  });
   await note(
     'two open sites reuse work provider login, concurrent finance sign-in and per-account proofs stay isolated',
     async () => {

@@ -31,6 +31,7 @@ import { defaultCheckin } from '../core/checkin-method';
 import { Profiles } from './Profiles';
 import { RunHistory, statusLabels } from './RunHistory';
 import { ManualCheckin } from './ManualCheckin';
+import { UpdateSettings } from './UpdateSettings';
 import { nextAccountAction } from '../core/account-management';
 import { canRecordManualCheckin, dayKey } from '../core/health';
 import { allRealSites, inBatchScope } from '../core/batch-scope';
@@ -360,6 +361,18 @@ export function App() {
     const result = await act(() => window.hub.exportAccounts());
     if (result) setNotice(`已将 ${result.accountCount} 个账号导出为 ${result.fileName}。`);
   }
+  async function updateApp(action: () => Promise<void>) {
+    clearFeedback();
+    try {
+      await action();
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message.replace(/^Error invoking remote method '[^']+': Error: /, '')
+          : String(e),
+      );
+    }
+  }
   async function importAccounts() {
     const result = await act(() => window.hub.importAccounts());
     if (!result) return;
@@ -616,6 +629,9 @@ export function App() {
                   busy={Boolean(busy)}
                   reload={reload}
                   open={(a) => void act(() => window.hub.openIdentity(a.id))}
+                  openProvider={(identityId, provider) =>
+                    void act(() => window.hub.openProviderLogin(identityId, provider))
+                  }
                   details={(a) => openDetail(a.id)}
                 />
               )}
@@ -1265,6 +1281,14 @@ export function App() {
                       保存设置
                     </button>
                   </section>
+                  <UpdateSettings
+                    version={snapshot.appVersion}
+                    update={snapshot.update}
+                    busy={Boolean(busy)}
+                    check={() => void updateApp(() => window.hub.checkForAppUpdate())}
+                    download={() => void updateApp(() => window.hub.downloadAppUpdate())}
+                    install={() => void updateApp(() => window.hub.installAppUpdate())}
+                  />
                 </>
               )}
             </>

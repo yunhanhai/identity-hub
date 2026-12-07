@@ -9,7 +9,7 @@ const main = await bundle({
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  external: ['electron', 'node:sqlite'],
+  external: ['electron', 'node:sqlite', 'electron-updater'],
   sourcemap: false,
   write: false,
 });

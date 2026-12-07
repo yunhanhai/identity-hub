@@ -4,6 +4,7 @@ export type Block = 'login' | 'identity' | 'uncertain' | 'verification' | 'unsup
 export type SiteKind =
   'demo' | 'new-api' | 'new-api-session' | 'anyrouter' | 'agentrouter' | 'manual';
 export type LoginMethod = 'manual' | 'linuxdo' | 'github';
+export type LoginProvider = Exclude<LoginMethod, 'manual'>;
 export type CheckinMethod = 'api' | 'relogin' | 'refresh';
 export type RefreshCount = 3 | 4 | 5;
 export interface CheckinPreference {
@@ -186,11 +187,17 @@ export interface Snapshot {
   trayAvailable: boolean;
   trayAlertsAvailable: boolean;
   appVersion: string;
+  update: AppUpdate;
   openIdentityIds: string[];
   openAccountIds: string[];
   verifiableAccountIds: string[];
   checkinSkips: Partial<Record<string, CheckinSkip>>;
 }
+export type AppUpdate =
+  | { status: 'unavailable' | 'idle' | 'checking' | 'current' }
+  | { status: 'available' | 'ready' | 'installing'; version: string }
+  | { status: 'downloading'; version: string; percent: number }
+  | { status: 'error'; message: string };
 export interface Outcome {
   status: 'success' | 'already' | 'refreshed' | 'failed' | 'blocked' | 'deferred' | 'unknown';
   message: string;
@@ -211,10 +218,14 @@ export interface Repository {
 export type Behavior = 'success' | 'fail' | 'uncertain' | 'rate_limit' | 'wrong_identity';
 export interface HubApi {
   snapshot(): Promise<Snapshot>;
+  checkForAppUpdate(): Promise<void>;
+  downloadAppUpdate(): Promise<void>;
+  installAppUpdate(): Promise<void>;
   exportAccounts(): Promise<AccountExportResult | null>;
   importAccounts(): Promise<AccountImportResult | null>;
   run(mode: BatchMode, ids?: string[], scope?: string): Promise<string>;
   openIdentity(id: string): Promise<void>;
+  openProviderLogin(identityId: string, provider: LoginProvider): Promise<void>;
   verify(id: string): Promise<void>;
   recordManualCheckin(id: string, cycleKey: string, result: ManualCheckinResult): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;

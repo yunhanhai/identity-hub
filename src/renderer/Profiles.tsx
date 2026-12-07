@@ -1,19 +1,26 @@
 import { useState } from 'react';
 import { ArrowUpRight, Link2, Plus, UserRound } from 'lucide-react';
 import { AddConnection } from './AddConnection';
-import type { AccountView, Snapshot } from '../core/types';
+import type { AccountView, LoginProvider, Snapshot } from '../core/types';
+
+const loginProviders: { id: LoginProvider; name: string }[] = [
+  { id: 'linuxdo', name: 'Linux DO' },
+  { id: 'github', name: 'GitHub' },
+];
 
 export function Profiles({
   snapshot,
   busy,
   reload,
   open,
+  openProvider,
   details,
 }: {
   snapshot: Snapshot;
   busy: boolean;
   reload: () => Promise<Snapshot>;
   open: (account: AccountView) => void;
+  openProvider: (identityId: string, provider: LoginProvider) => void;
   details: (account: AccountView) => void;
 }) {
   const [chosen, setChosen] = useState(snapshot.profiles[0]?.id);
@@ -65,7 +72,10 @@ export function Profiles({
           ))}
         </div>
         {profile && (
-          <section className="work-panel profile-sites" aria-label={`${profile.name}的关联站点`}>
+          <section
+            className="work-panel profile-sites"
+            aria-label={`${profile.name}的登录与关联站点`}
+          >
             <div className="profile-section-head">
               <div>
                 <h2>{profile.name}</h2>
@@ -81,6 +91,26 @@ export function Profiles({
                 关联站点
               </button>
             </div>
+            <section className="profile-login" aria-label="第三方登录">
+              <div>
+                <h3>第三方登录</h3>
+                <p>同一身份可同时保留两种登录。</p>
+              </div>
+              <div className="profile-login-actions">
+                {loginProviders.map(({ id, name }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="button small"
+                    disabled={busy}
+                    onClick={() => openProvider(profile.id, id)}
+                  >
+                    {name} 登录
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </section>
             {form === 'account' && (
               <AddConnection
                 key={profile.id}

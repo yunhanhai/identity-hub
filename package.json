@@ -1,6 +1,7 @@
 {
   "name": "identity-hub",
-  "version": "0.7.6",
+  "version": "0.8.0",
+  "author": "Identity Hub contributors",
   "private": true,
   "license": "Apache-2.0",
   "engines": { "node": ">=22.19.0" },
@@ -10,14 +11,16 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "build": "node scripts/space-check.mjs && node scripts/build.mjs",
+    "package:win": "pnpm build && node scripts/package-win.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/core.test.ts tests/providers.test.ts tests/management.test.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:e2e": "node scripts/e2e.mjs",
     "test:providers": "node scripts/providers-e2e.mjs",
     "space:check": "node scripts/space-check.mjs",
     "format:check": "prettier --check src tests scripts vite.config.ts"
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "lucide-react": "1.84.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -27,6 +30,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "electron": "45.5.0",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "playwright": "1.65.1",
     "prettier": "3.10.1",

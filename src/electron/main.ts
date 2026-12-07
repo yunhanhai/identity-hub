@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, powerMonitor, type Session } from 
 import { basename, extname, resolve, join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { autoUpdater } from 'electron-updater';
 import { SqliteRepository } from '../core/store.ts';
 import { Scheduler } from '../core/scheduler.ts';
 import { allRealSites } from '../core/batch-scope.ts';
@@ -30,9 +31,15 @@ import { renameAccount, archiveAccount } from '../core/account-management.ts';
 import { setCheckinPreference } from '../core/checkin-method.ts';
 import { exportAccountBackup, mergeAccountBackup } from '../core/account-backup.ts';
 import { readAccountFile, writeAccountFile } from './account-files.ts';
+import { AppUpdates } from './app-updates.ts';
+import { resolveDataRoot } from './data-path.ts';
 
-const project = resolve(__dirname, '../..');
-const dataRoot = resolve(process.env.IDENTITY_HUB_DATA_DIR ?? join(project, 'runtime'));
+const dataRoot = resolveDataRoot({
+  appPath: app.getAppPath(),
+  appDataPath: app.getPath('appData'),
+  isPackaged: app.isPackaged,
+  override: process.env.IDENTITY_HUB_DATA_DIR,
+});
 mkdirSync(join(dataRoot, 'browser'), { recursive: true });
 app.setPath('userData', join(dataRoot, 'browser'));
 app.setPath('sessionData', join(dataRoot, 'browser'));
@@ -70,6 +77,14 @@ else {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hub:changed');
         updateTray();
       };
+      let preparingUpdate = false;
+      const updates = new AppUpdates(
+        app.isPackaged && process.platform === 'win32' ? autoUpdater : undefined,
+        () => {
+          if (updates.state.status !== 'installing') preparingUpdate = false;
+          changed();
+        },
+      );
       const identities = new Identities(demo, changed);
       store.state.sites!.find((site) => site.id === 'local-demo')!.origin = demo.origin;
       await identities.initialize(store.state.accounts.filter((a) => a.siteId === 'local-demo'));
@@ -170,6 +185,7 @@ else {
             throw new Error('不受信任的操作来源');
           if (desktopTray?.quitting && name !== 'hub:snapshot')
             throw new Error('应用正在保存数据并退出。');
+          if (preparingUpdate && name !== 'hub:snapshot') throw new Error('应用正在准备安装更新。');
           return fn(...args);
         });
       handle('hub:snapshot', (): Snapshot => {
@@ -198,11 +214,9 @@ else {
           trayAvailable: desktopTray?.available ?? false,
           trayAlertsAvailable: desktopTray?.alertsAvailable ?? false,
           appVersion: app.getVersion(),
+          update: updates.state,
           openIdentityIds: [
-            ...new Set([
-              ...identities.windows.keys(),
-              ...[...remote.windows.values()].map((entry) => entry.identityId),
-            ]),
+            ...new Set([...identities.windows.keys(), ...remote.openIdentityIds()]),
           ],
           openAccountIds: store!.state.accounts
             .filter((a) =>
@@ -215,6 +229,22 @@ else {
             .filter((a) => !a.needsBinding && (a.siteId === 'local-demo' || remote.canVerify(a)))
             .map((a) => a.id),
         };
+      });
+      handle('hub:update-check', () => updates.check());
+      handle('hub:update-download', () => updates.download());
+      handle('hub:update-install', () => {
+        idle();
+        if (transferringAccounts) throw new Error('请先完成当前的账号导入或导出。');
+        return updates.install(async () => {
+          preparingUpdate = true;
+          try {
+            store!.save();
+            await Promise.all([...persistentSessions].map(flushSessionStorage));
+          } catch {
+            throw new Error('无法保存本地数据，请检查磁盘空间和文件权限后重试。');
+          }
+          if (desktopTray?.quitting) throw new Error('应用正在退出，请重新打开后安装更新。');
+        });
       });
       handle('hub:export-accounts', () =>
         transferAccounts(async () => {
@@ -318,6 +348,12 @@ else {
         const a = account(id);
         if (a.archivedAt) throw new Error('请先恢复已归档账号');
         return a.siteId === 'local-demo' ? identities.open(a) : remote.open(a);
+      });
+      handle('hub:open-provider-login', (identityId: unknown, provider: unknown) => {
+        idle();
+        if (typeof identityId !== 'string' || (provider !== 'github' && provider !== 'linuxdo'))
+          throw new Error('请选择有效的浏览器身份和登录服务。');
+        return remote.openProviderLogin(identityId, provider);
       });
       handle('hub:verify', (id: unknown) => scheduler!.verify(account(id).id));
       handle(
@@ -505,7 +541,7 @@ else {
       await main.loadURL(url);
       main.show();
       const tick = () => {
-        if (desktopTray?.quitting) return;
+        if (desktopTray?.quitting || preparingUpdate) return;
         scheduler!.tick();
         updateTray();
       };

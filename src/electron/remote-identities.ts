@@ -1,6 +1,6 @@
 import { BrowserWindow, WebContentsView, session, type WebContents, type Session } from 'electron';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Account, Outcome, Repository, Site } from '../core/types.ts';
+import type { Account, LoginProvider, Outcome, Repository, Site } from '../core/types.ts';
 import { siteFor, isSiteOrigin, isLoopbackHost, siteEntryUrl } from '../core/sites.ts';
 import { dayKey, applyOutcome } from '../core/health.ts';
 import {
@@ -32,16 +32,21 @@ interface IdentityWindow {
 }
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const loginProofLifetimeMs = 600000;
+const providerLogins = {
+  github: { name: 'GitHub', url: 'https://github.com/login' },
+  linuxdo: { name: 'Linux DO', url: 'https://linux.do/login' },
+} satisfies Record<LoginProvider, { name: string; url: string }>;
 
 export class RemoteIdentities {
   windows = new Map<string, IdentityWindow>();
+  providerWindows = new Map<string, Map<LoginProvider, BrowserWindow>>();
   proofs = new Map<string, LoginProof>();
   configured = new Set<string>();
   constructor(
     public repo: Repository,
     public changed: () => void,
   ) {}
-  session(a: Account): Session {
+  session(a: Pick<Account, 'identityId'>): Session {
     const ses = session.fromPartition(`persist:${a.identityId}`);
     if (!this.configured.has(a.identityId)) {
       ses.setPermissionRequestHandler((_web, _permission, callback) => callback(false));
@@ -112,9 +117,19 @@ export class RemoteIdentities {
     });
   }
   isProfileOpen(identityId: string): boolean {
-    return [...this.windows.values()].some((entry) => entry.identityId === identityId);
+    return (
+      this.providerWindows.has(identityId) ||
+      [...this.windows.values()].some((entry) => entry.identityId === identityId)
+    );
+  }
+  openIdentityIds(): string[] {
+    return [
+      ...this.providerWindows.keys(),
+      ...[...this.windows.values()].map((entry) => entry.identityId),
+    ];
   }
   windowIssue(a: Account, site = siteFor(this.repo.state, a)): string | null {
+    if (this.providerWindows.has(a.identityId)) return '请关闭该浏览器身份的第三方登录窗口后再签到';
     const open = [...this.windows.values()].filter((entry) => entry.identityId === a.identityId);
     if (!open.length) return null;
     const entry = this.windows.get(a.id);
@@ -143,6 +158,65 @@ export class RemoteIdentities {
     win.on('page-title-updated', (event) => event.preventDefault());
     web.on('did-navigate', update);
     update();
+  }
+  async openProviderLogin(identityId: string, provider: LoginProvider): Promise<void> {
+    const profile = this.repo.state.profiles.find((p) => p.id === identityId);
+    if (!profile) throw new Error('浏览器身份不存在');
+    const windows = this.providerWindows.get(identityId) ?? new Map<LoginProvider, BrowserWindow>();
+    const existing = windows.get(provider);
+    if (existing) {
+      existing.show();
+      existing.focus();
+      return;
+    }
+    const { name, url } = providerLogins[provider];
+    const providerHost = new URL(url).hostname;
+    const label = `【${profile.name}】${name}`;
+    const ses = this.session({ identityId });
+    const win = new BrowserWindow({
+      width: 1080,
+      height: 800,
+      title: label,
+      autoHideMenuBar: true,
+      webPreferences: {
+        session: ses,
+        sandbox: true,
+        nodeIntegration: false,
+        contextIsolation: true,
+        webSecurity: true,
+      },
+    });
+    const web = win.webContents;
+    const allowProviderNavigation = (event: Electron.Event, url: string) => {
+      if (!URL.canParse(url)) return event.preventDefault();
+      const parsed = new URL(url);
+      const expectedHost =
+        parsed.hostname === providerHost ||
+        (provider === 'linuxdo' && parsed.hostname.endsWith('.linux.do'));
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !expectedHost)
+        event.preventDefault();
+    };
+    web.on('will-navigate', allowProviderNavigation);
+    web.on('will-redirect', allowProviderNavigation);
+    web.setWindowOpenHandler(() => ({ action: 'deny' }));
+    this.labelWindow(win, web, label);
+    windows.set(provider, win);
+    this.providerWindows.set(identityId, windows);
+    win.on('closed', () => {
+      windows.delete(provider);
+      if (!windows.size) this.providerWindows.delete(identityId);
+      void flushSessionStorage(ses).catch(() => {});
+      this.changed();
+    });
+    this.changed();
+    try {
+      await win.loadURL(url);
+    } catch (error) {
+      if (win.isDestroyed()) return;
+      if (error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED') return;
+      win.close();
+      throw new Error(`无法打开 ${name}，请检查网络后重试。`);
+    }
   }
   open(a: Account): void {
     const old = this.windows.get(a.id);

@@ -974,6 +974,32 @@ input[type='checkbox'] {
   color: var(--muted);
   margin: 12px 0 24px;
 }
+.update-settings {
+  margin-top: 16px;
+}
+.update-settings > .update-version {
+  margin-bottom: 0;
+  font-variant-numeric: tabular-nums;
+}
+.profile-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.profile-login p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.profile-login-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .setting-toggle {
   display: flex;
   align-items: center;
