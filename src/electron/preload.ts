@@ -1,0 +1,43 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { HistoryTarget, HubApi } from '../core/types.ts';
+const api: HubApi = {
+  snapshot: () => ipcRenderer.invoke('hub:snapshot'),
+  exportAccounts: () => ipcRenderer.invoke('hub:export-accounts'),
+  importAccounts: () => ipcRenderer.invoke('hub:import-accounts'),
+  run: (mode, ids, scope) => ipcRenderer.invoke('hub:run', mode, ids, scope),
+  openIdentity: (id) => ipcRenderer.invoke('hub:open', id),
+  verify: (id) => ipcRenderer.invoke('hub:verify', id),
+  recordManualCheckin: (id, cycleKey, result) =>
+    ipcRenderer.invoke('hub:record-manual-checkin', id, cycleKey, result),
+  setEnabled: (id, enabled) => ipcRenderer.invoke('hub:enabled', id, enabled),
+  setManualOnly: (id, manualOnly) => ipcRenderer.invoke('hub:manual-only', id, manualOnly),
+  setBehavior: (id, behavior) => ipcRenderer.invoke('hub:behavior', id, behavior),
+  expire: (id) => ipcRenderer.invoke('hub:expire', id),
+  settings: (settings) => ipcRenderer.invoke('hub:settings', settings),
+  setScheduledPaused: (paused, expectedDay) =>
+    ipcRenderer.invoke('hub:scheduled-paused', paused, expectedDay),
+  addSite: (input) => ipcRenderer.invoke('hub:add-site', input),
+  addProfile: (name) => ipcRenderer.invoke('hub:add-profile', name),
+  addAccount: (input) => ipcRenderer.invoke('hub:add-account', input),
+  bindAccount: (id) => ipcRenderer.invoke('hub:bind', id),
+  setLoginMethod: (id, method) => ipcRenderer.invoke('hub:login-method', id, method),
+  setCheckin: (id, preference) => ipcRenderer.invoke('hub:checkin-method', id, preference),
+  renameAccount: (id, name) => ipcRenderer.invoke('hub:rename-account', id, name),
+  archiveAccount: (id, archived) => ipcRenderer.invoke('hub:archive-account', id, archived),
+  diagnoseAccount: (id) => ipcRenderer.invoke('hub:diagnose-account', id),
+  onChange: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('hub:changed', listener);
+    return () => {
+      ipcRenderer.removeListener('hub:changed', listener);
+    };
+  },
+  onOpenHistory: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, target: HistoryTarget) => callback(target);
+    ipcRenderer.on('hub:open-history', listener);
+    return () => {
+      ipcRenderer.removeListener('hub:open-history', listener);
+    };
+  },
+};
+contextBridge.exposeInMainWorld('hub', api);

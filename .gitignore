@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-electron/
+coverage/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/config.local.json

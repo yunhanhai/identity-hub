@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-01T00:00:00+08:00",
+  "title": "Design System: Identity Hub",
+  "extensions": {
+    "shadows": [
+      {"name": "detail", "value": "-10px 0 40px rgba(22,45,39,.12)", "purpose": "侧边详情与受保护焦点"}
+    ],
+    "motion": [
+      {"name": "ease", "value": "cubic-bezier(.2,.7,.2,1)", "purpose": "150ms 控件反馈；减少动态效果时关闭"}
+    ],
+    "breakpoints": [
+      {"name": "compact-desktop", "value": "1150px"},
+      {"name": "narrow", "value": "760px"}
+    ]
+  },
+  "components": [],
+  "narrative": {
+    "northStar": "清晰的账号登记表",
+    "overview": "身份、健康状态和本周期结果分开呈现，常用动作固定且可预测。",
+    "keyCharacteristics": ["中文任务界面", "正常优先", "明确恢复入口"],
+    "rules": [{"name": "状态同时用文字表达", "body": "成功、失败和待处理均有明确文字。", "section": "colors"}],
+    "dos": ["保留模拟环境提示", "使用稳定账号 ID 保存选择"],
+    "donts": ["不把结果不明标为成功", "不为装饰引入虚构统计"]
+  }
+}
