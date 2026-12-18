@@ -114,6 +114,9 @@ try {
       await page.keyboard.press('Tab');
       assert.ok(await row.locator('.account-name').evaluate((el) => el === document.activeElement));
       await page.keyboard.press('Tab');
+      const checkin = row.getByRole('button', { name: '签到此账号', exact: true });
+      assert.ok(await checkin.evaluate((el) => el === document.activeElement));
+      await page.keyboard.press('Tab');
       await page.keyboard.press('Tab');
       assert.ok(
         await detailButton.evaluate(
@@ -204,6 +207,17 @@ try {
       timings.find((i) => i.accountId === 'carol').startedAt >=
         timings.find((i) => i.accountId === 'erin').finishedAt,
     );
+    const rows = page.locator('[data-account]');
+    const rowIds = () => rows.evaluateAll((items) => items.map((item) => item.dataset.account));
+    const ready = page.getByRole('button', { name: /查看可签到（2）/ });
+    await ready.press('Enter');
+    assert.deepEqual(await rowIds(), ['carol', 'dora']);
+    const results = page.getByRole('region', { name: '签到账号筛选结果' });
+    assert.ok(await results.evaluate((el) => el === document.activeElement));
+    const pending = page.getByRole('button', { name: '待处理 1', exact: true }).first();
+    await pending.press('Enter');
+    assert.deepEqual(await rowIds(), ['frank']);
+    await page.getByRole('button', { name: /^全部账号/ }).click();
   });
   await record(
     'history recovery works by keyboard at 360px and preserves the failed result',
@@ -304,9 +318,27 @@ try {
   );
   await record('unknown submission is blocked from replay and reconciles', async () => {
     await page.evaluate(() => window.hub.setBehavior('carol', 'uncertain'));
-    await page.evaluate(() => window.hub.run('selected', ['carol']));
+    const accountRow = page.locator('[data-account="carol"]');
+    const retry = accountRow.getByRole('button', { name: '补签此账号', exact: true });
+    await page.getByRole('button', { name: /^查看可签到/ }).click();
+    await retry.press('Enter');
     await settle();
     const uncertainBatch = (await snapshot()).batches.at(-1);
+    assert.equal(uncertainBatch.mode, 'selected');
+    assert.equal(uncertainBatch.scope, 'local-demo');
+    assert.deepEqual(
+      uncertainBatch.items.map((item) => [item.accountId, item.status]),
+      [['carol', 'unknown']],
+    );
+    await accountRow.waitFor({ state: 'hidden' });
+    const results = page.getByRole('region', { name: '签到账号筛选结果' });
+    assert.ok(await results.evaluate((el) => el === document.activeElement));
+    await page
+      .getByRole('button', { name: /^待处理 2$/, exact: true })
+      .first()
+      .press('Enter');
+    await accountRow.getByRole('button', { name: '核实签到状态', exact: true }).waitFor();
+    assert.equal(await retry.count(), 0);
     let a = (await snapshot()).accounts.find((a) => a.id === 'carol');
     assert.equal(a.block, 'uncertain');
     await page.evaluate(() => window.hub.run('selected', ['carol']));
@@ -341,8 +373,14 @@ try {
     await page.getByRole('button', { name: /本地模拟站点.*个账号/ }).click();
   });
   await record('login recovery uses an isolated browser view without manager IPC', async () => {
-    await page.getByRole('button', { name: '待登录账号详情', exact: true }).click();
-    await page.getByRole('button', { name: '打开身份 / 重新登录' }).click();
+    const row = page.locator('[data-account="frank"]');
+    const verify = row.getByRole('button', { name: '核实签到状态', exact: true });
+    await app.evaluate(() => globalThis.__hubTest.main.setContentSize(360, 760));
+    await page.waitForFunction(() => innerWidth === 360);
+    await row.getByRole('button', { name: '重新登录', exact: true }).press('Enter');
+    await page.waitForFunction(
+      () => document.querySelector('[data-account="frank"] .row-next-action')?.disabled,
+    );
     const proof = await app.evaluate(async () => {
       const hub = globalThis.__hubTest;
       const win = hub.identities.windows.get('identity-frank');
@@ -358,9 +396,12 @@ try {
       return access;
     });
     assert.deepEqual(proof, { hub: 'undefined', node: 'undefined' });
-    await page.getByRole('button', { name: '核实签到状态', exact: true }).click();
-    await page.getByRole('button', { name: '关闭账号详情' }).click();
+    await verify.click();
+    await row.getByRole('button', { name: '签到此账号', exact: true }).waitFor();
+    assert.ok(await row.locator('.account-name').evaluate((el) => el === document.activeElement));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.equal((await snapshot()).accounts.find((a) => a.id === 'frank').block, null);
+    await app.evaluate(() => globalThis.__hubTest.main.setContentSize(1440, 900));
   });
   await record('identity mismatch stops mutation; pause is respected by all mode', async () => {
     await page.evaluate(() => window.hub.setBehavior('frank', 'wrong_identity'));
@@ -604,6 +645,12 @@ try {
       const transfer = page.getByRole('group', { name: '账号导入导出' });
       const exportButton = transfer.getByRole('button', { name: '导出全部账号' });
       const importButton = transfer.getByRole('button', { name: '导入账号' });
+      const checkin = page.getByRole('button', { name: /一键签到所有身份/ });
+      const [checkinBox, transferBox] = await Promise.all([
+        checkin.boundingBox(),
+        transfer.boundingBox(),
+      ]);
+      assert.ok(checkinBox.y + checkinBox.height < transferBox.y);
       await exportButton.focus();
       await page.keyboard.press('Tab');
       assert.ok(await importButton.evaluate((el) => el === document.activeElement));

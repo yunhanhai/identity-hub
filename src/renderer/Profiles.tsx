@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight, Link2, Plus, UserRound } from 'lucide-react';
 import { AddConnection } from './AddConnection';
+import { isChatflowsSite } from '../core/chatflows';
 import type { AccountView, LoginProvider, Snapshot } from '../core/types';
 
 const loginProviders: { id: LoginProvider; name: string }[] = [
@@ -132,6 +133,7 @@ export function Profiles({
                 {linked.map((a) => {
                   const site = snapshot.sites.find((s) => s.id === a.siteId)!;
                   const isOpen = snapshot.openAccountIds.includes(a.id);
+                  const sitePage = isChatflowsSite(site);
                   return (
                     <li key={a.id}>
                       <div>
@@ -140,9 +142,11 @@ export function Profiles({
                           {a.name} ·{' '}
                           {a.archivedAt
                             ? '已归档'
-                            : a.remoteUserId && !a.needsBinding
-                              ? `用户 ${a.remoteUserId}`
-                              : '待核验'}
+                            : sitePage
+                              ? '原站签到'
+                              : a.remoteUserId && !a.needsBinding
+                                ? `用户 ${a.remoteUserId}`
+                                : '待核验'}
                         </p>
                       </div>
                       <div className="linked-actions">
@@ -159,7 +163,7 @@ export function Profiles({
                           aria-label={`${isOpen ? '返回' : '打开'} ${site.name}`}
                           onClick={() => open(a)}
                         >
-                          {isOpen ? '返回网站' : '打开网站'}
+                          {isOpen ? '返回网站' : sitePage ? '打开签到页' : '打开网站'}
                           <ArrowUpRight size={14} />
                         </button>
                       </div>

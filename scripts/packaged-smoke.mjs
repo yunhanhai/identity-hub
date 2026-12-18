@@ -8,12 +8,27 @@ import { _electron } from 'playwright';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const scratch = resolve(repo, '../scratch');
-const [executable, onlineCheck] = process.argv.slice(2);
-if (!executable || (onlineCheck !== undefined && onlineCheck !== '--check-update')) {
-  throw new Error('Usage: node scripts/packaged-smoke.mjs <Identity Hub.exe> [--check-update]');
+const [executable, ...options] = process.argv.slice(2);
+const onlineCheck = options.includes('--check-update');
+const previousIndex = options.indexOf('--previous');
+const previousExecutable = previousIndex < 0 ? undefined : options[previousIndex + 1];
+if (
+  !executable ||
+  options.some(
+    (option, index) =>
+      option !== '--check-update' &&
+      option !== '--previous' &&
+      !(previousIndex >= 0 && index === previousIndex + 1),
+  ) ||
+  (previousIndex >= 0 && (!previousExecutable || previousExecutable.startsWith('--')))
+) {
+  throw new Error(
+    'Usage: node scripts/packaged-smoke.mjs <Identity Hub.exe> [--check-update] [--previous <older Identity Hub.exe>]',
+  );
 }
 const executablePath = resolve(executable);
 await access(executablePath);
+if (previousExecutable) await access(resolve(previousExecutable));
 await mkdir(scratch, { recursive: true });
 const scratchPath = await realpath(scratch);
 const testRoot = await mkdtemp(resolve(scratchPath, 'packaged-smoke-'));
@@ -34,9 +49,9 @@ delete env.IDENTITY_HUB_E2E;
 let instance;
 let page;
 const pageErrors = [];
-async function launch(packaged, runtime) {
+async function launch(packaged, runtime, target = executablePath) {
   instance = await _electron.launch({
-    executablePath: packaged ? executablePath : electronPath,
+    executablePath: packaged ? target : electronPath,
     args: packaged ? [] : [repo],
     cwd: testRoot,
     artifactsDir: testRoot,
@@ -66,7 +81,11 @@ try {
   instance = undefined;
   console.log('PASS packaged renderer and fresh runtime creation');
 
-  await launch(false, dataRoot);
+  await launch(
+    Boolean(previousExecutable),
+    dataRoot,
+    previousExecutable && resolve(previousExecutable),
+  );
   await access(resolve(dataRoot, 'hub.sqlite'));
   const profileName = '安装版测试身份';
   const profileId = await page.evaluate((name) => window.hub.addProfile(name), profileName);
@@ -79,13 +98,41 @@ try {
       expirationDate: Math.floor(Date.now() / 1000) + 3600,
     });
   }, scenario);
+  const previousAccount = await page.evaluate(
+    (identityId) =>
+      window.hub.addAccount({
+        identityId,
+        siteId: 'anyrouter',
+        name: '升级保留账号',
+        loginMethod: 'manual',
+      }),
+    profileId,
+  );
   await instance.close();
   instance = undefined;
 
   await launch(true, dataRoot);
   const snapshot = await page.evaluate(() => window.hub.snapshot());
   assert.equal(snapshot.profiles.find((profile) => profile.id === profileId)?.name, profileName);
+  assert.equal(
+    snapshot.accounts.find((account) => account.id === previousAccount)?.identityId,
+    profileId,
+  );
   assert.notEqual(snapshot.update.status, 'unavailable');
+  await page.getByRole('region', { name: '余额总览', exact: true }).waitFor();
+  await page.getByRole('button', { name: '模型测试', exact: true }).click();
+  await page.getByRole('heading', { name: '模型测试', exact: true }).waitFor();
+  const prompts = page.getByRole('combobox', { name: '测试提示词', exact: true });
+  await prompts.selectOption('json');
+  assert.match(
+    await page.getByRole('textbox', { name: '将发送的提示词', exact: true }).inputValue(),
+    /合法 JSON/,
+  );
+  const runner = page.getByRole('combobox', { name: '测试方式', exact: true });
+  await runner.selectOption('claude-cli');
+  assert.match(await page.locator('.model-request-preview').innerText(), /Anthropic Messages/);
+  await runner.selectOption('codex-cli');
+  assert.match(await page.locator('.model-request-preview').innerText(), /OpenAI Responses/);
   assert.deepEqual(
     await instance.evaluate(async ({ session }, { profileId, url }) => {
       const cookies = await session
@@ -102,7 +149,10 @@ try {
     console.log(`PASS GitHub update check (${update.status})`);
   }
   assert.deepEqual(pageErrors, []);
-  console.log('PASS packaged app opens existing source-build SQLite and browser session');
+  console.log(
+    `PASS packaged app opens existing ${previousExecutable ? 'older installed-version' : 'source-build'} SQLite, account and browser session`,
+  );
+  console.log('PASS packaged balance overview, selectable prompts and native CLI protocol presets');
 } finally {
   if (instance) await instance.close();
   const actualTestRoot = await realpath(testRoot);

@@ -23,6 +23,28 @@ export interface Site {
   kind: SiteKind;
   timezone: string;
   note: string;
+  balanceUnit?: BalanceUnit;
+}
+export interface BalanceUnit {
+  currency: 'USD' | 'CNY';
+  quotaPerUnit: number;
+}
+export interface BalanceRefresh {
+  at: string;
+  status: 'ok' | 'error' | 'skipped';
+  message: string;
+}
+export interface BalanceRefreshSummary {
+  updated: number;
+  failed: number;
+  skipped: number;
+  remaining?: number;
+}
+export interface BalanceRefreshProgress {
+  total: number;
+  completed: number;
+  currentAccountId?: string;
+  stopping?: boolean;
 }
 export interface SiteInput {
   name: string;
@@ -47,6 +69,16 @@ export interface Cycle {
   at: string;
   manualCheck?: ManualCheckinResult;
 }
+export interface SitePageCheckinUndo {
+  key: string;
+  markedAt: string;
+  previousCycle?: Cycle;
+  displacedCycle?: Cycle;
+  lastSuccessAt: string | null;
+  block: Block;
+  quarantined: boolean;
+  message: string;
+}
 export interface Account {
   id: string;
   siteId: string;
@@ -60,11 +92,13 @@ export interface Account {
   sessionOrigin?: string;
   quota?: number;
   balanceUpdatedAt?: string;
+  balanceRefresh?: BalanceRefresh;
   enabled: boolean;
   manualOnly?: boolean;
   block: Block;
   quarantined: boolean;
   history: Cycle[];
+  sitePageCheckinUndo?: SitePageCheckinUndo;
   lastSuccessAt: string | null;
   message: string;
   retryAt: string | null;
@@ -168,11 +202,13 @@ export interface CheckinSkip {
     | 'method'
     | 'cooldown'
     | 'window'
+    | 'site-page'
     | 'manual-only'
     | 'quarantined';
   message: string;
 }
 export interface Snapshot {
+  balanceRefresh?: BalanceRefreshProgress;
   sites: Site[];
   profiles: BrowserProfile[];
   activeSiteId: string;
@@ -217,6 +253,15 @@ export interface Repository {
 }
 export type Behavior = 'success' | 'fail' | 'uncertain' | 'rate_limit' | 'wrong_identity';
 export interface HubApi {
+  refreshBalances(ids: string[]): Promise<BalanceRefreshSummary>;
+  stopBalanceRefresh(): Promise<void>;
+  setBalanceUnit(siteId: string, unit: BalanceUnit | null): Promise<void>;
+  modelClis(): Promise<import('./model-testing.ts').ModelCli[]>;
+  testModel(
+    input: import('./model-testing.ts').ModelTestInput,
+  ): Promise<import('./model-testing.ts').ModelTestResult>;
+  cancelModelTest(): Promise<void>;
+  onModelText(callback: (text: string) => void): () => void;
   snapshot(): Promise<Snapshot>;
   checkForAppUpdate(): Promise<void>;
   downloadAppUpdate(): Promise<void>;
@@ -228,6 +273,7 @@ export interface HubApi {
   openProviderLogin(identityId: string, provider: LoginProvider): Promise<void>;
   verify(id: string): Promise<void>;
   recordManualCheckin(id: string, cycleKey: string, result: ManualCheckinResult): Promise<void>;
+  undoSitePageCheckin(id: string, cycleKey: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   setManualOnly(id: string, manualOnly: boolean): Promise<void>;
   setBehavior(id: string, behavior: Behavior): Promise<void>;

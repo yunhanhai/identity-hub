@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { defaultDailyTime, validDailyTime } from './schedule-time.ts';
 import { defaultCheckin, validateCheckin } from './checkin-method.ts';
+import { chatflowsSite, isChatflowsSite } from './chatflows.ts';
 import type { Account, AccountInput, BrowserProfile, Site, SiteInput, State } from './types.ts';
 
 export const suggestedSites: Site[] = [
@@ -31,6 +32,7 @@ export const suggestedSites: Site[] = [
     timezone: 'Asia/Shanghai',
     note: '使用浏览器续期会话；登录后关闭身份窗口，再核验绑定。验证页面需人工处理。',
   },
+  chatflowsSite,
 ];
 export const demoDefinition: Site = {
   id: 'local-demo',
@@ -64,6 +66,14 @@ export function availableProfileName(state: State, name: string): string {
 
 export function migrateState(state: State): void {
   state.sites ??= [structuredClone(demoDefinition), ...structuredClone(suggestedSites)];
+  const existingChatflows = state.sites.find(isChatflowsSite);
+  if (existingChatflows) {
+    existingChatflows.kind = chatflowsSite.kind;
+    existingChatflows.entryPath = chatflowsSite.entryPath;
+    existingChatflows.note = chatflowsSite.note;
+  } else {
+    state.sites.push({ ...chatflowsSite });
+  }
   state.settings.closeToTray ??= true;
   state.settings.scheduledAlerts ??= true;
   if (!validDailyTime(state.settings.runAt)) state.settings.runAt = defaultDailyTime;
@@ -107,7 +117,7 @@ export function isSiteOrigin(site: Pick<Site, 'kind' | 'origin'>, origin: string
 }
 export function siteEntryUrl(site: Site): string {
   const url = new URL(site.origin);
-  url.pathname = site.entryPath;
+  url.pathname = isChatflowsSite(site) ? chatflowsSite.entryPath : site.entryPath;
   return url.href;
 }
 
@@ -156,7 +166,7 @@ export function validateSite(input: SiteInput, allowLocal = false): Omit<Site, '
   return {
     name: input.name.trim(),
     origin: url.origin,
-    entryPath: url.pathname || '/',
+    entryPath: isChatflowsSite(url) ? chatflowsSite.entryPath : url.pathname || '/',
     kind,
     timezone: input.timezone,
     note: known?.note ?? '标准接口需要通过登录后核验确认兼容性。',
@@ -183,7 +193,8 @@ export function createAccount(state: State, input: AccountInput): Account {
     input.checkin === undefined ? defaultCheckin : input.checkin,
     site.kind,
   );
-  const browserOnly = site.kind === 'manual' && checkin.method === 'refresh';
+  const sitePage = isChatflowsSite(site);
+  const browserOnly = sitePage || (site.kind === 'manual' && checkin.method === 'refresh');
   let identityId = input.identityId;
   if (identityId !== undefined) {
     if (input.newProfileName !== undefined || !state.profiles.some((p) => p.id === identityId))
@@ -219,9 +230,11 @@ export function createAccount(state: State, input: AccountInput): Account {
     quarantined: false,
     history: [],
     lastSuccessAt: null,
-    message: browserOnly
-      ? '使用此身份刷新站点页面，签到结果需在原站查看'
-      : '请打开独立身份窗口登录，然后核验并绑定账号',
+    message: sitePage
+      ? chatflowsSite.note
+      : browserOnly
+        ? '使用此身份刷新站点页面，签到结果需在原站查看'
+        : '请打开独立身份窗口登录，然后核验并绑定账号',
     retryAt: null,
   };
   state.accounts.push(account);

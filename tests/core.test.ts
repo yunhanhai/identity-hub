@@ -150,6 +150,105 @@ test('healthy-only concurrency respects site and identity caps and rejects overl
   await s.completion;
   assert.equal(max, 2);
 });
+test('a failed batch save rolls back the launch and leaves the scheduler retryable', async () => {
+  const state = seedState(now);
+  let saves = 0;
+  let submissions = 0;
+  const r: Repository = {
+    state,
+    save() {
+      saves++;
+      if (saves === 1) throw new Error('injected save failure');
+    },
+  };
+  const s = new Scheduler(
+    r,
+    adapter(async () => {
+      submissions++;
+      return success;
+    }),
+    () => {},
+    () => now,
+  );
+
+  assert.throws(() => s.start('selected', ['alice']), /injected save failure/);
+  assert.equal(s.busy, false);
+  assert.equal(r.state.batches.length, 0);
+
+  s.start('selected', ['alice']);
+  await s.completion;
+  assert.equal(submissions, 1);
+  assert.equal(r.state.batches.at(-1)?.status, 'done');
+});
+test('a failed initial scheduled save can retry on the next tick', async () => {
+  const r = repo();
+  r.state.settings.scheduled = true;
+  r.state.accounts = [{ ...r.state.accounts[0], siteId: 'anyrouter' }];
+  let fail = true;
+  let submissions = 0;
+  r.save = () => {
+    if (fail) throw new Error('injected scheduled save failure');
+  };
+  const s = new Scheduler(
+    r,
+    adapter(async () => {
+      submissions++;
+      return success;
+    }),
+    () => {},
+    () => new Date('2026-11-30T05:00:00Z'),
+  );
+  assert.throws(() => s.tick(), /injected scheduled save failure/);
+  assert.equal(r.state.lastScheduledDay, null);
+  assert.equal(s.busy, false);
+  assert.equal(r.state.batches.length, 0);
+  fail = false;
+  s.tick();
+  await s.completion;
+  assert.equal(submissions, 1);
+  assert.equal(r.state.batches.length, 1);
+  assert.equal(r.state.batches[0].status, 'done');
+});
+test('a failed scheduled resume preserves its batch and does not replay completed items', async () => {
+  const r = repo();
+  r.state.settings.scheduled = true;
+  r.state.accounts = r.state.accounts.slice(0, 2).map((a, i) => ({
+    ...a,
+    siteId: 'anyrouter',
+    enabled: i === 0,
+  }));
+  const calls: string[] = [];
+  let clock = Date.parse('2026-11-30T05:00:00Z');
+  const s = new Scheduler(
+    r,
+    adapter(async (a) => {
+      calls.push(a.id);
+      return success;
+    }),
+    () => {},
+    () => new Date(clock),
+    async (ms) => {
+      clock += ms;
+    },
+  );
+  s.tick();
+  await s.completion;
+  const batch = r.state.batches[0];
+  r.state.accounts[1].enabled = true;
+  r.save = () => {
+    throw new Error('injected resume save failure');
+  };
+  assert.throws(() => s.tick(), /injected resume save failure/);
+  assert.equal(s.busy, false);
+  assert.equal(r.state.batches[0], batch);
+  assert.equal(batch.status, 'done');
+  r.save = () => {};
+  s.tick();
+  await s.completion;
+  assert.deepEqual(calls, ['alice', 'bob']);
+  assert.equal(r.state.batches.length, 1);
+  assert.equal(r.state.batches[0].id, batch.id);
+});
 test('manual selected retry skips success, paused, and uncertain items', async () => {
   const r = repo();
   const calls: string[] = [];

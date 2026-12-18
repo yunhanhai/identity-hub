@@ -4,6 +4,7 @@ import { applyOutcome, dayKey, finalizeHealth, health, streak } from './health.t
 import { allRealSites, inBatchScope } from './batch-scope.ts';
 import { checkinUnavailable } from './checkin-method.ts';
 import { dailyTimeReached, minSiteGapSeconds, maxSiteGapSeconds } from './schedule-time.ts';
+import { chatflowsSite, isChatflowsSite } from './chatflows.ts';
 import type {
   Account,
   Adapter,
@@ -100,16 +101,34 @@ export class Scheduler {
       ...(mode === 'scheduled' ? { siteReadyAt: {} } : {}),
     };
     this.repo.state.batches.push(batch);
-    this.launch(batch, accounts);
+    try {
+      this.launch(batch, accounts);
+    } catch (error) {
+      this.repo.state.batches = this.repo.state.batches.filter((entry) => entry.id !== batch.id);
+      throw error;
+    }
     return batch.id;
   }
   private launch(batch: Batch, accounts: Map<string, Account>): void {
+    const previousStatus = batch.status;
+    const previousFinishedAt = batch.finishedAt;
     this.busy = true;
     batch.status = 'running';
     delete batch.finishedAt;
     this.scheduledStop = batch.mode === 'scheduled' ? new AbortController() : undefined;
     this.scheduledWake = this.scheduledStop && new AbortController();
-    this.persist();
+    try {
+      this.persist();
+    } catch (error) {
+      this.busy = false;
+      this.scheduledStop?.abort();
+      this.scheduledWake?.abort();
+      this.scheduledStop = undefined;
+      this.scheduledWake = undefined;
+      batch.status = previousStatus;
+      batch.finishedAt = previousFinishedAt;
+      throw error;
+    }
     this.completion = this.run(batch, accounts)
       .catch(() => {
         batch.status = 'interrupted';
@@ -159,6 +178,8 @@ export class Scheduler {
     const cycle = a.history.find((c) => c.key === today);
     const outcome = cycle?.outcome;
     if (outcome === 'success') return { reason: 'completed', message: '本周期已签到' };
+    const site = this.repo.state.sites?.find((site) => site.id === a.siteId);
+    if (isChatflowsSite(site)) return { reason: 'site-page', message: chatflowsSite.note };
     if (a.needsBinding) return { reason: 'login', message: '请先登录并核验绑定账号' };
     if (a.block === 'uncertain' || outcome === 'unknown')
       return { reason: 'uncertain', message: '先核实签到状态' };
@@ -173,7 +194,7 @@ export class Scheduler {
       return { reason: 'verification', message: '请在身份窗口完成网站验证，再核验绑定' };
     if (a.block === 'identity')
       return { reason: 'identity', message: '请在身份窗口切回已绑定的账号，再核验绑定' };
-    const kind = this.repo.state.sites?.find((site) => site.id === a.siteId)?.kind;
+    const kind = site?.kind;
     const unavailable = checkinUnavailable(a, kind);
     if (unavailable || a.block === 'unsupported')
       return { reason: 'method', message: unavailable ?? '请在账号详情检查签到方式' };
@@ -384,8 +405,14 @@ export class Scheduler {
       if (batch) this.continueScheduled(batch);
       return;
     }
+    const previousDay = this.repo.state.lastScheduledDay;
     this.repo.state.lastScheduledDay = today;
-    this.start('scheduled', [], allRealSites);
+    try {
+      this.start('scheduled', [], allRealSites);
+    } catch (error) {
+      this.repo.state.lastScheduledDay = previousDay;
+      throw error;
+    }
   }
   private continueScheduled(batch: Batch): void {
     const accounts = new Map(this.repo.state.accounts.map((a) => [a.id, a]));

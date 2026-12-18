@@ -1,4 +1,7 @@
 import type { Account, AccountView, Cycle, Health, ManualCheckinResult, Outcome } from './types.ts';
+import { recordQuota } from './balances.ts';
+
+const manuallyCheckedMessage = '人工核实为已签到';
 
 export function dayKey(date = new Date(), timeZone = 'Asia/Shanghai'): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -70,10 +73,7 @@ export function applyOutcome(
   const previous = account.history.find((c) => c.key === today);
   account.message = outcome.message;
   account.retryAt = outcome.retryAt ?? null;
-  if (typeof outcome.quota === 'number' && Number.isFinite(outcome.quota)) {
-    account.quota = outcome.quota;
-    account.balanceUpdatedAt = now.toISOString();
-  }
+  recordQuota(account, outcome.quota, now);
   if (outcome.status === 'deferred') return;
   if (outcome.status === 'blocked') {
     // A login problem cannot erase an earlier unconfirmed mutation.
@@ -126,8 +126,75 @@ export function recordManualCheckin(
   if (!canRecordManualCheckin(account, cycleKey, false))
     throw new Error('此账号当前没有需要核实的结果。');
   const prior = account.history.find((cycle) => cycle.key === cycleKey)?.outcome;
+  recordManualResult(account, cycleKey, result, prior, now);
+}
+
+export function recordSitePageCheckin(account: Account, cycleKey: string, now: Date): boolean {
+  if (account.archivedAt) throw new Error('请先恢复已归档账号。');
+  const previousCycle = account.history.find((cycle) => cycle.key === cycleKey);
+  if (previousCycle?.outcome === 'success') return false;
+  const previousHistory = account.history;
+  const undo = {
+    key: cycleKey,
+    markedAt: now.toISOString(),
+    previousCycle,
+    lastSuccessAt: account.lastSuccessAt,
+    block: account.block,
+    quarantined: account.quarantined,
+    message: account.message,
+  };
+  recordManualResult(account, cycleKey, 'checked', previousCycle?.outcome, now);
+  account.sitePageCheckinUndo = {
+    ...undo,
+    displacedCycle: previousHistory.find(
+      (cycle) => cycle !== previousCycle && !account.history.includes(cycle),
+    ),
+  };
+  return true;
+}
+
+export function canUndoSitePageCheckin(account: Account, cycleKey: string): boolean {
+  const undo = account.sitePageCheckinUndo;
+  return (
+    !account.archivedAt &&
+    undo?.key === cycleKey &&
+    account.history.some(
+      (cycle) =>
+        cycle.key === cycleKey &&
+        cycle.at === undo.markedAt &&
+        cycle.outcome === 'success' &&
+        cycle.manualCheck === 'checked',
+    )
+  );
+}
+
+export function undoSitePageCheckin(account: Account, cycleKey: string): boolean {
+  if (account.archivedAt) throw new Error('请先恢复已归档账号。');
+  const undo = account.sitePageCheckinUndo;
+  if (!undo || !canUndoSitePageCheckin(account, cycleKey)) return false;
+
+  const history = account.history.filter((cycle) => cycle.key !== cycleKey);
+  if (undo.previousCycle) history.push(undo.previousCycle);
+  const displaced = undo.displacedCycle;
+  if (displaced && !history.some((cycle) => cycle.key === displaced.key)) history.push(displaced);
+  account.history = history.sort((a, b) => a.key.localeCompare(b.key)).slice(-90);
+  if (account.lastSuccessAt === undo.markedAt) account.lastSuccessAt = undo.lastSuccessAt;
+  if (undo.block === 'uncertain' && account.block === null) account.block = undo.block;
+  if (undo.quarantined) account.quarantined = true;
+  if (account.message === manuallyCheckedMessage) account.message = undo.message;
+  delete account.sitePageCheckinUndo;
+  return true;
+}
+
+function recordManualResult(
+  account: Account,
+  cycleKey: string,
+  result: ManualCheckinResult,
+  prior: Cycle['outcome'] | undefined,
+  now: Date,
+): void {
   const remainingBlock = account.block === 'uncertain' ? null : account.block;
-  account.message = result === 'checked' ? '人工核实为已签到' : '人工核实为未签到';
+  account.message = result === 'checked' ? manuallyCheckedMessage : '人工核实为未签到';
   recordCycle(account, {
     key: cycleKey,
     outcome: result === 'checked' ? 'success' : prior === 'failed' ? 'failed' : 'missed',

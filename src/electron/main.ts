@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, powerMonitor, type Session } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, powerMonitor, session, type Session } from 'electron';
 import { basename, extname, resolve, join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,15 @@ import { Scheduler } from '../core/scheduler.ts';
 import { allRealSites } from '../core/batch-scope.ts';
 import { itemNeedsReview, skipNeedsReview } from '../core/batch-review.ts';
 import { validDailyTime } from '../core/schedule-time.ts';
-import { dayKey, finalizeHealth, recordManualCheckin, view } from '../core/health.ts';
+import { isChatflowsSite } from '../core/chatflows.ts';
+import {
+  dayKey,
+  finalizeHealth,
+  recordManualCheckin,
+  recordSitePageCheckin,
+  undoSitePageCheckin,
+  view,
+} from '../core/health.ts';
 import type {
   Batch,
   BatchMode,
@@ -33,6 +41,10 @@ import { exportAccountBackup, mergeAccountBackup } from '../core/account-backup.
 import { readAccountFile, writeAccountFile } from './account-files.ts';
 import { AppUpdates } from './app-updates.ts';
 import { resolveDataRoot } from './data-path.ts';
+import { findModelClis, ModelTester } from './model-testing.ts';
+import type { ModelTestInput } from '../core/model-testing.ts';
+import { refreshBalances, validateBalanceUnit } from '../core/balances.ts';
+import type { BalanceUnit, BalanceRefreshProgress } from '../core/types.ts';
 
 const dataRoot = resolveDataRoot({
   appPath: app.getAppPath(),
@@ -52,6 +64,9 @@ let timer: NodeJS.Timeout | undefined;
 let quitStage: 'waiting-for-tasks' | 'saving-sessions' | 'ready' | undefined;
 let desktopTray: DesktopTray | undefined;
 let mainWindow: BrowserWindow | undefined;
+const modelTester = new ModelTester();
+let balanceStop: AbortController | undefined;
+let balanceProgress: BalanceRefreshProgress | undefined;
 const persistentSessions = new Set<Session>();
 app.on('session-created', (browserSession) => {
   if (browserSession.isPersistent()) persistentSessions.add(browserSession);
@@ -209,6 +224,7 @@ else {
           today,
           scheduledPausedToday: scheduler!.isScheduledPaused(today),
           busy: scheduler!.busy,
+          balanceRefresh: balanceProgress,
           siteUrl: demo!.origin,
           demo: false,
           trayAvailable: desktopTray?.available ?? false,
@@ -234,6 +250,7 @@ else {
       handle('hub:update-download', () => updates.download());
       handle('hub:update-install', () => {
         idle();
+        if (modelTester.busy) throw new Error('请先完成或取消模型测试。');
         if (transferringAccounts) throw new Error('请先完成当前的账号导入或导出。');
         return updates.install(async () => {
           preparingUpdate = true;
@@ -245,6 +262,30 @@ else {
           }
           if (desktopTray?.quitting) throw new Error('应用正在退出，请重新打开后安装更新。');
         });
+      });
+      handle('hub:model-clis', () => findModelClis());
+      handle('hub:model-test-cancel', () => modelTester.cancel());
+      handle('hub:model-test', async (input: ModelTestInput) => {
+        if (modelTester.busy) throw new Error('已有模型测试正在执行，请等待或取消。');
+        if (input?.accountId) {
+          const linked = account(input.accountId);
+          if (linked.archivedAt || linked.siteId === 'local-demo')
+            throw new Error('请选择未归档的真实账号。');
+        }
+        // API keys use an ephemeral, account-scoped session and never enter the browser login session.
+        const testSession = session.fromPartition(`model-test:${input?.accountId ?? 'standalone'}`);
+        try {
+          return await modelTester.run(
+            input,
+            resolve(dataRoot, '../scratch'),
+            (requestUrl, init) => testSession.fetch(requestUrl, init),
+            (text) => {
+              if (!main.isDestroyed()) main.webContents.send('hub:model-text', text);
+            },
+          );
+        } finally {
+          await testSession.clearStorageData();
+        }
       });
       handle('hub:export-accounts', () =>
         transferAccounts(async () => {
@@ -360,21 +401,32 @@ else {
         'hub:record-manual-checkin',
         (id: unknown, expectedCycle: unknown, result: unknown) => {
           idle();
-          if (result !== 'checked' && result !== 'unchecked')
+          if (result !== 'checked' && result !== 'unchecked' && result !== 'undo')
             throw new Error('请选择原站签到状态。');
           const a = account(id);
           const now = scheduler!.now();
           const cycle = dayKey(now, scheduler!.timezone(a));
           if (expectedCycle !== cycle)
             throw new Error('站点签到周期已更新，请重新查看原站再记录。');
-          if (a.siteId === 'local-demo' || remote.canVerify(a))
-            throw new Error('此账号可自动核实，请使用“核实签到状态”。');
           const prior = { ...a };
-          recordManualCheckin(a, cycle, result, now);
+          if (isChatflowsSite(siteFor(store!.state, a))) {
+            if (result === 'unchecked') throw new Error('请在原站确认今日签到成功后再标记。');
+            const recorded =
+              result === 'undo'
+                ? undoSitePageCheckin(a, cycle)
+                : recordSitePageCheckin(a, cycle, now);
+            if (!recorded) return;
+          } else {
+            if (result === 'undo') throw new Error('此账号没有可撤回的手动标记。');
+            if (a.siteId === 'local-demo' || remote.canVerify(a))
+              throw new Error('此账号可自动核实，请使用“核实签到状态”。');
+            recordManualCheckin(a, cycle, result, now);
+          }
           try {
             store!.save();
           } catch {
             Object.assign(a, prior);
+            if (!prior.sitePageCheckinUndo) delete a.sitePageCheckinUndo;
             throw new Error('保存核实结果失败，请检查磁盘后重试。');
           }
           changed();
@@ -507,6 +559,62 @@ else {
         );
         return task;
       });
+      handle('hub:balance-unit', (siteId: unknown, input: BalanceUnit | null) => {
+        idle();
+        const site = store!.state.sites?.find((s) => s.id === siteId && s.kind !== 'demo');
+        if (!site) throw new Error('请选择真实站点。');
+        const previous = site.balanceUnit;
+        site.balanceUnit = validateBalanceUnit(input);
+        try {
+          store!.save();
+        } catch {
+          site.balanceUnit = previous;
+          throw new Error('换算设置保存失败，请重试。');
+        }
+        changed();
+      });
+      handle('hub:stop-balance-refresh', () => {
+        balanceStop?.abort();
+        if (balanceProgress) balanceProgress.stopping = true;
+        changed();
+      });
+      handle('hub:refresh-balances', (ids: unknown) => {
+        idle();
+        if (
+          !Array.isArray(ids) ||
+          !ids.length ||
+          ids.length > 1000 ||
+          !ids.every((id) => typeof id === 'string')
+        )
+          throw new Error('请选择 1–1000 个账号刷新余额。');
+        scheduler!.busy = true;
+        balanceStop = new AbortController();
+        changed();
+        const task = refreshBalances(
+          store!,
+          ids,
+          (a) => remote.readBalance(a),
+          () => new Date(),
+          changed,
+          {
+            signal: balanceStop.signal,
+            progress: (progress) => {
+              balanceProgress = { ...progress, stopping: balanceStop?.signal.aborted || undefined };
+              changed();
+            },
+          },
+        ).finally(() => {
+          scheduler!.busy = false;
+          balanceStop = undefined;
+          balanceProgress = undefined;
+          changed();
+        });
+        scheduler!.completion = task.then(
+          () => {},
+          () => {},
+        );
+        return task;
+      });
       handle('hub:settings', (value: Settings) => {
         idle();
         if (
@@ -542,7 +650,11 @@ else {
       main.show();
       const tick = () => {
         if (desktopTray?.quitting || preparingUpdate) return;
-        scheduler!.tick();
+        try {
+          scheduler!.tick();
+        } catch {
+          console.error('定时计划未能保存或启动，将在下次调度重试。');
+        }
         updateTray();
       };
       timer = setInterval(tick, 30000);
@@ -569,17 +681,20 @@ else {
 }
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', (event) => {
+  balanceStop?.abort();
+  const testingModel = modelTester.busy;
+  modelTester.cancel();
   if (desktopTray) desktopTray.quitting = true;
   if (timer) clearInterval(timer);
   if (quitStage === 'waiting-for-tasks' || quitStage === 'saving-sessions') {
     event.preventDefault();
     return;
   }
-  if (!scheduler?.busy) return;
+  if (!scheduler?.busy && !testingModel) return;
   event.preventDefault();
   quitStage = 'waiting-for-tasks';
-  scheduler.stopScheduled();
-  void scheduler.completion
+  scheduler?.stopScheduled();
+  void Promise.all([scheduler?.completion, modelTester.completion])
     .catch(() => console.error('退出前的任务未能正常结束。'))
     .finally(() => {
       quitStage = undefined;

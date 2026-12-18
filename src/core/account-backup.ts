@@ -1,5 +1,7 @@
 import { defaultCheckin, validateCheckin } from './checkin-method.ts';
+import { isChatflowsSite } from './chatflows.ts';
 import { record } from './provider-contracts.ts';
+import { validateBalanceUnit } from './balances.ts';
 import {
   addSite,
   availableProfileName,
@@ -12,6 +14,7 @@ import {
 import type {
   Account,
   AccountImportResult,
+  BalanceUnit,
   BrowserProfile,
   CheckinPreference,
   Cycle,
@@ -103,6 +106,7 @@ export function exportAccountBackup(state: State) {
         kind: site.kind,
         timezone: site.timezone,
         url: siteEntryUrl(site),
+        balanceUnit: site.balanceUnit,
       })),
     profiles: state.profiles
       .filter((profile) => identityIds.has(profile.id))
@@ -201,7 +205,10 @@ export function mergeAccountBackup(
       timezone: site.timezone,
     };
     try {
-      sourceSites.set(site.id, { input, value: validateSite(input, allowLocal) });
+      const value = validateSite(input, allowLocal);
+      if (site.balanceUnit !== undefined)
+        value.balanceUnit = validateBalanceUnit(site.balanceUnit as BalanceUnit);
+      sourceSites.set(site.id, { input, value });
     } catch {
       throw new Error(error);
     }
@@ -320,6 +327,7 @@ export function mergeAccountBackup(
     }
 
     const site = existingSite ?? addSite(next, source.input, allowLocal);
+    if (!existingSite && sourceSite.balanceUnit) site.balanceUnit = sourceSite.balanceUnit;
     if (!profileIds.has(identityId)) {
       next.profiles.push({ id: identityId, name: availableProfileName(next, profile.name) });
       profileIds.add(identityId);
@@ -333,7 +341,8 @@ export function mergeAccountBackup(
       manualOnly,
     });
     const importedOrigin = sessionOrigin ?? sourceSite.origin;
-    const browserRefresh = site.kind === 'manual' && preference.method === 'refresh';
+    const browserRefresh =
+      site.kind === 'manual' && preference.method === 'refresh' && !isChatflowsSite(site);
     Object.assign(imported, {
       id,
       remoteUserId,

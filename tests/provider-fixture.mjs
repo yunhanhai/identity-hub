@@ -12,6 +12,8 @@ export async function startProviderFixture(port = 48765, hostname = '127.0.0.1')
     oauthTarget: '',
     loginChecked: true,
     requests: [],
+    quotas: new Map(),
+    balanceReadGate: null,
   };
   const send = (res, status, data) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -19,7 +21,12 @@ export async function startProviderFixture(port = 48765, hostname = '127.0.0.1')
   };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, fixture.origin);
-    fixture.requests.push({ method: req.method, path: url.pathname, at: Date.now() });
+    fixture.requests.push({
+      method: req.method,
+      path: url.pathname,
+      at: Date.now(),
+      user: req.headers.cookie?.match(/(?:^|;\s*)fixture_user=(\d+)/)?.[1],
+    });
     if (url.pathname === '/slow-image') {
       res.writeHead(200, { 'Content-Type': 'image/png' });
       res.flushHeaders();
@@ -88,12 +95,13 @@ export async function startProviderFixture(port = 48765, hostname = '127.0.0.1')
         return send(res, 400, { success: false, message: 'missing user header' });
       if (fixture.mode === 'session' && req.headers.authorization !== `Bearer ephemeral-${id}`)
         return send(res, 401, { success: false });
+      if (fixture.balanceReadGate) await fixture.balanceReadGate;
       return send(res, 200, {
         success: true,
         data: {
           id: fixture.mode === 'wrong' ? 999 : Number(id),
           username: `user-${id}`,
-          quota: 500000,
+          quota: fixture.quotas.has(id) ? fixture.quotas.get(id) : 500000,
         },
       });
     }

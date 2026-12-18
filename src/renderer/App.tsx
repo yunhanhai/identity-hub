@@ -32,8 +32,12 @@ import { Profiles } from './Profiles';
 import { RunHistory, statusLabels } from './RunHistory';
 import { ManualCheckin } from './ManualCheckin';
 import { UpdateSettings } from './UpdateSettings';
+import { ModelTesting } from './ModelTesting';
+import { BalanceOverview, balanceAmount } from './BalanceOverview';
+import { balanceFreshness } from '../core/balances';
 import { nextAccountAction } from '../core/account-management';
-import { canRecordManualCheckin, dayKey } from '../core/health';
+import { chatflowsSite, isChatflowsSite } from '../core/chatflows';
+import { canRecordManualCheckin, canUndoSitePageCheckin, dayKey } from '../core/health';
 import { allRealSites, inBatchScope } from '../core/batch-scope';
 import {
   earliestDailyTime,
@@ -49,6 +53,7 @@ import type {
   HistoryTarget,
   HubApi,
   Settings,
+  SiteKind,
   Snapshot,
 } from '../core/types';
 
@@ -102,15 +107,32 @@ const skipLabels: Record<CheckinSkip['reason'], string> = {
   method: '签到方式待检查',
   cooldown: '冷却中',
   window: '身份窗口占用',
+  'site-page': '需在原站签到',
   'manual-only': '仅手动签到',
   quarantined: '连续失败',
 };
+const needsUserAction = new Set<CheckinSkip['reason']>([
+  'uncertain',
+  'login',
+  'verification',
+  'identity',
+  'method',
+  'window',
+  'site-page',
+]);
 const manualCheckSaved = '原站核实结果已保存。';
+const sitePageCheckSaved = '已记录今日签到。';
+const sitePageCheckUndone = '已撤回今日的手动标记。';
+const bindingRequiresClosedWindow = (
+  kind: SiteKind | undefined,
+  profileOpen: boolean,
+  accountOpen: boolean,
+) => profileOpen && (!accountOpen || kind === 'new-api-session');
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [section, setSection] = useState<'accounts' | 'profiles' | 'history' | 'settings'>(
-    'accounts',
-  );
+  const [section, setSection] = useState<
+    'accounts' | 'profiles' | 'history' | 'settings' | 'models'
+  >('accounts');
   const [historyTarget, setHistoryTarget] = useState<HistoryTarget | null>(null);
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -118,8 +140,10 @@ export function App() {
   const [detail, setDetail] = useState<string | null>(null);
   const [openManualCheck, setOpenManualCheck] = useState(false);
   const [notice, setNotice] = useState('');
+  const [lastMarkedSitePage, setLastMarkedSitePage] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [balancesHidden, setBalancesHidden] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [siteId, setSiteId] = useState<string | null>(null);
   const [adding, setAdding] = useState<'site' | 'account' | null>(null);
@@ -131,6 +155,8 @@ export function App() {
   const detailNotice = useRef<HTMLDivElement>(null);
   const manualCheckPicker = useRef<HTMLSelectElement>(null);
   const previewSummary = useRef<HTMLParagraphElement>(null);
+  const accountTable = useRef<HTMLDivElement>(null);
+  const rowActionFocus = useRef<HTMLButtonElement | null>(null);
   const feedbackVersion = useRef(0);
   const mainHeading = useRef<HTMLHeadingElement>(null);
   const accountLookup = (id: string) =>
@@ -179,8 +205,20 @@ export function App() {
     if (openManualCheck && detail) manualCheckPicker.current?.focus();
   }, [detail, openManualCheck]);
   useLayoutEffect(() => {
-    if (detail && notice === manualCheckSaved) detailNotice.current?.focus();
+    if (
+      detail &&
+      (notice === manualCheckSaved ||
+        notice === sitePageCheckSaved ||
+        notice === sitePageCheckUndone)
+    )
+      detailNotice.current?.focus();
   }, [detail, notice]);
+  useLayoutEffect(() => {
+    const target = rowActionFocus.current;
+    if (!target || target.isConnected) return;
+    if (document.activeElement === document.body) accountTable.current?.focus();
+    rowActionFocus.current = null;
+  });
   async function reload() {
     const next = await window.hub.snapshot();
     setSnapshot(next);
@@ -240,6 +278,37 @@ export function App() {
       setPending(false);
     }
   }
+  function actFromRow(
+    button: HTMLButtonElement,
+    operation: () => Promise<unknown>,
+    message?: string,
+  ) {
+    const name = button.closest('tr')?.querySelector<HTMLButtonElement>('.account-name');
+    if (name) {
+      rowActionFocus.current = name;
+      name.focus({ preventScroll: true });
+    }
+    void act(operation, message);
+  }
+  function sitePageCheckAction(account: AccountView) {
+    if (account.archivedAt) return;
+    if (account.today === 'success') {
+      if (!canUndoSitePageCheckin(account, account.cycleKey)) return;
+      return {
+        label: '撤回今日标记',
+        notice: sitePageCheckUndone,
+        run: () => window.hub.undoSitePageCheckin(account.id, account.cycleKey),
+      };
+    }
+    return {
+      label: '标记今日已签到',
+      notice: sitePageCheckSaved,
+      run: async () => {
+        await window.hub.recordManualCheckin(account.id, account.cycleKey, 'checked');
+        setLastMarkedSitePage(account.id);
+      },
+    };
+  }
   const busy = pending || snapshot?.busy;
   const allAccounts = snapshot?.accounts ?? [];
   const allSitesView = siteId === allRealSites;
@@ -249,6 +318,11 @@ export function App() {
   const scopeSiteIds = new Set(scopeSites.map((site) => site.id));
   const accounts = allAccounts.filter((a) => scopeSiteIds.has(a.siteId));
   const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
+  const markedSitePage = lastMarkedSitePage ? accountsById.get(lastMarkedSitePage) : undefined;
+  const undoNoticeAction =
+    notice === sitePageCheckSaved && markedSitePage && markedSitePage.today === 'success'
+      ? sitePageCheckAction(markedSitePage)
+      : undefined;
   const scopeAccountIds = new Set(accounts.map((a) => a.id));
   const profileNames = new Map(snapshot?.profiles.map((p) => [p.id, p.name]));
   const activeAccounts = accounts.filter((a) => !a.archivedAt);
@@ -257,11 +331,15 @@ export function App() {
     return site && site.kind !== 'demo';
   });
   const checkinSkips = snapshot?.checkinSkips ?? {};
-  const refreshDone = (a: AccountView) => a.checkin?.method === 'refresh' && a.refreshComplete;
   const methodNeedsChoice = (a: AccountView) => checkinSkips[a.id]?.reason === 'method';
   const needsAttention = (a: AccountView) => abnormal(a) || (a.enabled && methodNeedsChoice(a));
   const eligible = (a: AccountView) => !checkinSkips[a.id];
   const ready = activeAccounts.filter(eligible);
+  const actionRequired = activeAccounts.filter((a) => {
+    const reason = checkinSkips[a.id]?.reason;
+    return reason && needsUserAction.has(reason);
+  });
+  const actionRequiredIds = new Set(actionRequired.map((a) => a.id));
   const healthy = ready.filter((a) => a.health === 'healthy');
   const relogin = ready.filter((a) => a.checkin?.method === 'relogin');
   const skippedCounts = new Map<CheckinSkip['reason'], number>();
@@ -271,27 +349,28 @@ export function App() {
   }
   const previewFilter = filter.startsWith('skip:') || filter === 'relogin';
   const current = detail ? accountsById.get(detail) : undefined;
-  const detailSite = snapshot?.sites.find((s) => s.id === current?.siteId);
-  const currentWindowOpen = Boolean(current && snapshot?.openAccountIds.includes(current.id));
-  const currentProfileOpen = Boolean(
-    current && snapshot?.openIdentityIds.includes(current.identityId),
-  );
+  const detailSite = current && sitesById.get(current.siteId);
+  const detailSitePage = isChatflowsSite(detailSite);
+  const detailSitePageAction = current && detailSitePage ? sitePageCheckAction(current) : undefined;
+  const openAccountIds = new Set(snapshot?.openAccountIds);
+  const openIdentityIds = new Set(snapshot?.openIdentityIds);
+  const verifiableAccountIds = new Set(snapshot?.verifiableAccountIds);
+  const currentWindowOpen = Boolean(current && openAccountIds.has(current.id));
+  const currentProfileOpen = Boolean(current && openIdentityIds.has(current.identityId));
   const canVerifyCurrent = Boolean(
-    current?.remoteUserId && snapshot?.verifiableAccountIds.includes(current.id),
+    !detailSitePage && current?.remoteUserId && verifiableAccountIds.has(current.id),
   );
   const needsManualCheck =
     current &&
     detailSite &&
+    !detailSitePage &&
     snapshot &&
-    canRecordManualCheckin(
-      current,
-      current.cycleKey,
-      snapshot.verifiableAccountIds.includes(current.id),
-    );
+    canRecordManualCheckin(current, current.cycleKey, verifiableAccountIds.has(current.id));
   const latestBatch = snapshot?.batches.findLast(
     (b) =>
       b.scope === siteId ||
-      (!allSitesView && b.items.some((item) => scopeAccountIds.has(item.accountId))),
+      ((!allSitesView || b.mode === 'selected') &&
+        b.items.some((item) => scopeAccountIds.has(item.accountId))),
   );
   const latest = latestBatch
     ? {
@@ -315,15 +394,16 @@ export function App() {
     latest?.nextStartAt &&
     new Date(latest.nextStartAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' }) ===
       snapshot?.today;
-  const unfinished = activeAccounts.filter(
-    (a) => a.today !== 'success' && !refreshDone(a) && a.enabled,
-  );
   const refreshed = latest?.items.filter((i) => i.status === 'refreshed').length ?? 0;
   const visible = accounts.filter(
     (a) =>
       (filter === 'archived' ? Boolean(a.archivedAt) : !a.archivedAt) &&
       (filter === 'all' ||
-        (filter === 'remaining' && a.today !== 'success' && !refreshDone(a) && a.enabled) ||
+        (filter === 'balance-known' && balanceFreshness(a) !== 'missing') ||
+        (filter === 'balance-stale' && balanceFreshness(a) === 'stale') ||
+        (filter === 'balance-missing' && balanceFreshness(a) === 'missing') ||
+        (filter === 'ready' && eligible(a)) ||
+        (filter === 'action-required' && actionRequiredIds.has(a.id)) ||
         (filter === 'abnormal' && needsAttention(a)) ||
         (filter === 'relogin' && eligible(a) && a.checkin?.method === 'relogin') ||
         filter === `skip:${checkinSkips[a.id]?.reason}` ||
@@ -342,12 +422,25 @@ export function App() {
   const selectedRelogin = relogin.filter((a) => selectedEligible.includes(a.id)).length;
   const tabs = [
     { id: 'all', name: '全部账号', n: activeAccounts.length },
+    { id: 'ready', name: '可签到', n: ready.length },
+    { id: 'action-required', name: '待处理', n: actionRequired.length },
     { id: 'healthy', name: '正常', n: activeAccounts.filter((a) => a.health === 'healthy').length },
     { id: 'abnormal', name: '异常', n: activeAccounts.filter(needsAttention).length },
     { id: 'new', name: '待验证', n: activeAccounts.filter((a) => a.health === 'new').length },
     { id: 'paused', name: '已暂停', n: activeAccounts.filter((a) => a.health === 'paused').length },
     { id: 'archived', name: '已归档', n: accounts.filter((a) => a.archivedAt).length },
   ];
+  if (filter === 'balance-known' || filter === 'balance-stale' || filter === 'balance-missing')
+    tabs.push({
+      id: filter,
+      name:
+        filter === 'balance-known'
+          ? '余额有读数'
+          : filter === 'balance-stale'
+            ? '余额待刷新'
+            : '余额无数据',
+      n: visible.length,
+    });
   const start = (mode: BatchMode) =>
     act(async () => {
       await window.hub.run(
@@ -396,6 +489,15 @@ export function App() {
     setFilter((previous) => (previous === next ? 'all' : next));
     setSearch('');
     setSelected([]);
+  }
+  function showAccountResults(
+    next:
+      'ready' | 'action-required' | 'all' | 'balance-known' | 'balance-stale' | 'balance-missing',
+  ) {
+    setFilter(next);
+    setSearch('');
+    setSelected([]);
+    accountTable.current?.focus();
   }
   function selectSite(id: string) {
     setSection('accounts');
@@ -489,6 +591,18 @@ export function App() {
             执行记录<span>{snapshot?.batches.length ?? 0}</span>
           </button>
           <button
+            className={section === 'models' ? 'nav-item active' : 'nav-item'}
+            aria-current={section === 'models' ? 'page' : undefined}
+            onClick={() => {
+              setSection('models');
+              setAdding(null);
+              clearFeedback();
+            }}
+          >
+            <FlaskConical size={19} />
+            模型测试
+          </button>
+          <button
             className={section === 'settings' ? 'nav-item active' : 'nav-item'}
             aria-current={section === 'settings' ? 'page' : undefined}
             onClick={() => {
@@ -578,7 +692,9 @@ export function App() {
                 ? '浏览器身份'
                 : section === 'history'
                   ? '执行记录'
-                  : '签到设置'}
+                  : section === 'models'
+                    ? '模型测试'
+                    : '签到设置'}
           </span>
           <span className="local-indicator">
             <i />
@@ -612,6 +728,19 @@ export function App() {
             <div className="message success" role="status">
               <Check size={18} />
               <span>{notice}</span>
+              {undoNoticeAction && (
+                <button
+                  type="button"
+                  className="notice-action"
+                  disabled={busy}
+                  onClick={() => {
+                    accountTable.current?.focus();
+                    void act(undoNoticeAction.run, undoNoticeAction.notice);
+                  }}
+                >
+                  撤回
+                </button>
+              )}
               <button aria-label="关闭提示" onClick={() => setNotice('')}>
                 <X size={16} />
               </button>
@@ -637,7 +766,7 @@ export function App() {
               )}
               {section === 'accounts' && (
                 <>
-                  <div className="page-heading account-workbench-heading">
+                  <div className="page-heading">
                     <div>
                       <h1 ref={mainHeading} tabIndex={-1}>
                         账号工作台
@@ -648,41 +777,6 @@ export function App() {
                       {snapshot.today} <small>北京时间</small>
                     </span>
                   </div>
-                  {allSitesView && (
-                    <div className="account-transfer">
-                      <div
-                        className="account-transfer-actions"
-                        role="group"
-                        aria-label="账号导入导出"
-                      >
-                        <button
-                          type="button"
-                          className="button secondary"
-                          aria-describedby="account-transfer-note"
-                          aria-disabled={Boolean(busy || !hasExportAccounts)}
-                          onClick={() => {
-                            if (!busy && hasExportAccounts) void exportAccounts();
-                          }}
-                        >
-                          <Download size={15} aria-hidden="true" /> 导出全部账号
-                        </button>
-                        <button
-                          type="button"
-                          className="button secondary"
-                          aria-describedby="account-transfer-note"
-                          aria-disabled={Boolean(busy)}
-                          onClick={() => {
-                            if (!busy) void importAccounts();
-                          }}
-                        >
-                          <Upload size={15} aria-hidden="true" /> 导入账号
-                        </button>
-                      </div>
-                      <p id="account-transfer-note">
-                        JSON 保存账号、身份关联和签到记录。换设备后请在对应身份重新登录。
-                      </p>
-                    </div>
-                  )}
                   {adding && (
                     <AddConnection
                       key={`${adding}-${siteId}`}
@@ -703,16 +797,60 @@ export function App() {
                       }}
                     />
                   )}
+                  {(allSitesView || activeSite?.kind !== 'demo') && (
+                    <BalanceOverview
+                      sites={scopeSites}
+                      accounts={accounts}
+                      busy={Boolean(busy)}
+                      profiles={snapshot.profiles}
+                      progress={snapshot.balanceRefresh}
+                      stop={() => window.hub.stopBalanceRefresh()}
+                      hidden={balancesHidden}
+                      setHidden={setBalancesHidden}
+                      openAccount={openDetail}
+                      filter={showAccountResults}
+                      openSite={selectSite}
+                      refresh={async (ids) => {
+                        await act(async () => {
+                          const result = await window.hub.refreshBalances(
+                            ids ?? activeAccounts.map((a) => a.id),
+                          );
+                          setNotice(
+                            `余额刷新：更新 ${result.updated} 个，失败 ${result.failed} 个，跳过 ${result.skipped} 个。${result.remaining ? ` 已停止，${result.remaining} 个尚未刷新。` : ''}`,
+                          );
+                        });
+                      }}
+                      saveUnit={async (id, unit) => {
+                        await window.hub.setBalanceUnit(id, unit);
+                        await reload();
+                      }}
+                    />
+                  )}
                   <div className="overview-line">
                     <span>
                       <CheckCheck size={18} />
                       今日已完成 <b>{activeAccounts.filter((a) => a.today === 'success').length}</b>
                       <span className="muted">/ {activeAccounts.length}</span>
                     </span>
-                    <span>
+                    <button
+                      type="button"
+                      className="overview-filter"
+                      aria-pressed={filter === 'action-required'}
+                      aria-controls="checkin-accounts"
+                      onClick={() => showAccountResults('action-required')}
+                    >
                       <CircleAlert size={18} />
-                      需要关注 <b>{activeAccounts.filter(needsAttention).length}</b>
-                    </span>
+                      待处理 <b>{actionRequired.length}</b>
+                    </button>
+                    <button
+                      type="button"
+                      className="overview-filter"
+                      aria-pressed={filter === 'ready'}
+                      aria-controls="checkin-accounts"
+                      onClick={() => showAccountResults('ready')}
+                    >
+                      可签到 <b>{ready.length}</b>
+                    </button>
                     {scheduleControl}
                   </div>
                   <section className="work-panel" aria-label="账号列表">
@@ -722,7 +860,9 @@ export function App() {
                         <span>
                           {allSitesView
                             ? `${new Set(activeAccounts.map((a) => a.identityId)).size} 个身份 · ${new Set(activeAccounts.map((a) => a.siteId)).size} 个已关联站点 · ${activeAccounts.length} 个账号`
-                            : activeSite?.note}
+                            : isChatflowsSite(activeSite)
+                              ? chatflowsSite.note
+                              : activeSite?.note}
                         </span>
                       </div>
                       <div className="batch-buttons">
@@ -849,14 +989,11 @@ export function App() {
                           </span>
                         </div>
                         <button
-                          disabled={busy || !unfinished.length}
-                          onClick={() => {
-                            setFilter('remaining');
-                            setSelected([]);
-                            setSearch('');
-                          }}
+                          disabled={busy || !ready.length}
+                          aria-controls="checkin-accounts"
+                          onClick={() => showAccountResults('ready')}
                         >
-                          查看剩余未完成（{unfinished.length}）<ChevronRight size={15} />
+                          查看可签到（{ready.length}）<ChevronRight size={15} />
                         </button>
                       </div>
                     )}
@@ -876,15 +1013,6 @@ export function App() {
                             <span>{tab.n}</span>
                           </button>
                         ))}
-                        {filter === 'remaining' && (
-                          <button
-                            className="selected"
-                            aria-pressed="true"
-                            onClick={() => setFilter('all')}
-                          >
-                            未完成 <X size={12} />
-                          </button>
-                        )}
                       </div>
                       <label className="search">
                         <Search size={16} />
@@ -899,7 +1027,14 @@ export function App() {
                         />
                       </label>
                     </div>
-                    <div className="account-table" id="checkin-accounts">
+                    <div
+                      className="account-table"
+                      id="checkin-accounts"
+                      ref={accountTable}
+                      role="region"
+                      aria-label="签到账号筛选结果"
+                      tabIndex={-1}
+                    >
                       <table aria-label="账号签到状态">
                         <thead>
                           <tr>
@@ -936,6 +1071,45 @@ export function App() {
                           {visible.map((a, index) => {
                             const item = latest?.items.find((i) => i.accountId === a.id);
                             const skip = checkinSkips[a.id];
+                            const site = sitesById.get(a.siteId);
+                            const sitePage = isChatflowsSite(site);
+                            const markAction = sitePage ? sitePageCheckAction(a) : undefined;
+                            const reason = skip?.reason;
+                            const nameId = `account-name-${a.id}`;
+                            const profileOpen = openIdentityIds.has(a.identityId);
+                            const canVerify = verifiableAccountIds.has(a.id);
+                            const loginRecovery =
+                              reason === 'login' ||
+                              reason === 'identity' ||
+                              reason === 'verification';
+                            const bind =
+                              loginRecovery &&
+                              site &&
+                              site.kind !== 'demo' &&
+                              site.kind !== 'manual';
+                            const verify =
+                              a.remoteUserId &&
+                              canVerify &&
+                              (reason === 'uncertain' ||
+                                reason === 'refreshed' ||
+                                (loginRecovery && site?.kind === 'demo'));
+                            const manualCheck =
+                              reason === 'uncertain' &&
+                              canRecordManualCheckin(a, a.cycleKey, canVerify);
+                            const accountOpen = openAccountIds.has(a.id);
+                            const bindNeedsClosedWindow = bindingRequiresClosedWindow(
+                              site?.kind,
+                              profileOpen,
+                              accountOpen,
+                            );
+                            const readyAction =
+                              a.checkin?.method === 'relogin'
+                                ? '退出本站并重登签到'
+                                : a.checkin?.method === 'refresh'
+                                  ? '刷新此账号页面'
+                                  : a.today === 'failed' || a.todayManualCheck === 'unchecked'
+                                    ? '补签此账号'
+                                    : '签到此账号';
                             const live =
                               latest?.status === 'running' &&
                               item &&
@@ -963,13 +1137,15 @@ export function App() {
                                       {a.name.slice(0, 1)}
                                     </span>
                                     <span>
-                                      <strong>{a.name}</strong>
+                                      <strong id={nameId}>{a.name}</strong>
                                       <small>
                                         {allSitesView && `${sitesById.get(a.siteId)?.name} · `}
                                         {profileNames.get(a.identityId) ?? '模拟身份'} ·{' '}
-                                        {a.needsBinding
-                                          ? '待核验绑定'
-                                          : a.remoteUserId || '尚未绑定'}
+                                        {sitePage
+                                          ? '原站签到'
+                                          : a.needsBinding
+                                            ? '待核验绑定'
+                                            : a.remoteUserId || '尚未绑定'}
                                         {a.manualOnly ? ' · 仅手动' : ''}
                                       </small>
                                     </span>
@@ -981,17 +1157,19 @@ export function App() {
                                   </span>
                                   <span className={`badge ${a.health}`}>{labels[a.health]}</span>
                                   <small className="cell-note">
-                                    {a.block
-                                      ? blockLabels[a.block]
-                                      : a.enabled && methodNeedsChoice(a)
-                                        ? '请选择可用的签到方式'
-                                        : a.successStreak
-                                          ? `连续成功 ${a.successStreak} 天`
-                                          : a.failureStreak
-                                            ? `连续失败 ${a.failureStreak} 天`
-                                            : a.health === 'new'
-                                              ? '等待首次签到'
-                                              : '查看详情处理'}
+                                    {sitePage
+                                      ? '请在原站查看签到状态'
+                                      : a.block
+                                        ? blockLabels[a.block]
+                                        : a.enabled && methodNeedsChoice(a)
+                                          ? '请选择可用的签到方式'
+                                          : a.successStreak
+                                            ? `连续成功 ${a.successStreak} 天`
+                                            : a.failureStreak
+                                              ? `连续失败 ${a.failureStreak} 天`
+                                              : a.health === 'new'
+                                                ? '等待首次签到'
+                                                : '查看详情处理'}
                                   </small>
                                 </td>
                                 <td>
@@ -999,17 +1177,21 @@ export function App() {
                                     今日结果
                                   </span>
                                   <span className={`today ${a.today}`}>
-                                    {live ??
-                                      {
-                                        pending: '待签到',
-                                        success:
-                                          a.todayManualCheck === 'checked'
-                                            ? '已签到（人工核实）'
-                                            : '已签到',
-                                        failed: '失败',
-                                        refreshed: '已刷新，签到未确认',
-                                        unknown: '待核实',
-                                      }[a.today]}
+                                    {sitePage && a.today !== 'success'
+                                      ? '在原站查看'
+                                      : (live ??
+                                        {
+                                          pending: '待签到',
+                                          success:
+                                            a.todayManualCheck === 'checked'
+                                              ? sitePage
+                                                ? '已签到（手动标记）'
+                                                : '已签到（人工核实）'
+                                              : '已签到',
+                                          failed: '失败',
+                                          refreshed: '已刷新，签到未确认',
+                                          unknown: '待核实',
+                                        }[a.today])}
                                   </span>
                                   {!live && a.todayManualCheck === 'unchecked' && (
                                     <small className="cell-note">人工核实为未签到</small>
@@ -1031,6 +1213,13 @@ export function App() {
                                       执行时将退出并重新登录
                                     </small>
                                   )}
+                                  {!live &&
+                                    ((bind && bindNeedsClosedWindow) ||
+                                      (verify && profileOpen)) && (
+                                      <small className="cell-note">
+                                        请先关闭此身份的窗口，再核验。
+                                      </small>
+                                    )}
                                   {!live && a.today === 'failed' && (
                                     <small className="cell-note failure-reason">
                                       {item?.status === 'failed'
@@ -1047,18 +1236,103 @@ export function App() {
                                 </td>
                                 <td>
                                   <div className="row-actions">
+                                    {!skip && (
+                                      <button
+                                        type="button"
+                                        className="row-next-action"
+                                        aria-describedby={nameId}
+                                        disabled={busy}
+                                        onClick={(event) =>
+                                          actFromRow(event.currentTarget, () =>
+                                            window.hub.run('selected', [a.id], a.siteId),
+                                          )
+                                        }
+                                      >
+                                        {readyAction}
+                                      </button>
+                                    )}
                                     <button
                                       disabled={busy || Boolean(a.archivedAt)}
+                                      className={sitePage ? 'row-next-action' : undefined}
                                       onClick={() =>
                                         void act(
                                           () => window.hub.openIdentity(a.id),
-                                          '独立身份窗口已打开；操作完成后关闭窗口并核实状态。',
+                                          sitePage
+                                            ? chatflowsSite.note
+                                            : '独立身份窗口已打开；操作完成后关闭窗口并核实状态。',
                                         )
                                       }
                                     >
-                                      打开身份
+                                      {accountOpen
+                                        ? '返回身份窗口'
+                                        : sitePage
+                                          ? '打开签到页'
+                                          : reason === 'login'
+                                            ? a.remoteUserId && !a.needsBinding
+                                              ? '重新登录'
+                                              : '登录站点'
+                                            : '打开身份'}
                                       <ArrowUpRight size={14} />
                                     </button>
+                                    {markAction && (
+                                      <button
+                                        type="button"
+                                        aria-describedby={nameId}
+                                        disabled={busy}
+                                        onClick={(event) =>
+                                          actFromRow(
+                                            event.currentTarget,
+                                            markAction.run,
+                                            markAction.notice,
+                                          )
+                                        }
+                                      >
+                                        {markAction.label}
+                                      </button>
+                                    )}
+                                    {bind && (
+                                      <button
+                                        type="button"
+                                        className="row-next-action"
+                                        aria-describedby={nameId}
+                                        disabled={busy || bindNeedsClosedWindow}
+                                        onClick={(event) =>
+                                          actFromRow(
+                                            event.currentTarget,
+                                            () => window.hub.bindAccount(a.id),
+                                            '账号身份已核验并绑定。',
+                                          )
+                                        }
+                                      >
+                                        核验并绑定账号
+                                      </button>
+                                    )}
+                                    {verify && (
+                                      <button
+                                        type="button"
+                                        className="row-next-action"
+                                        aria-describedby={nameId}
+                                        disabled={busy || profileOpen}
+                                        onClick={(event) =>
+                                          actFromRow(event.currentTarget, () =>
+                                            window.hub.verify(a.id),
+                                          )
+                                        }
+                                      >
+                                        核实签到状态
+                                      </button>
+                                    )}
+                                    {manualCheck && (
+                                      <button
+                                        type="button"
+                                        className="row-next-action"
+                                        aria-describedby={nameId}
+                                        disabled={busy}
+                                        onClick={() => openDetail(a.id, true)}
+                                      >
+                                        记录原站核实结果
+                                      </button>
+                                    )}
                                     <button
                                       aria-label={`${a.name}详情`}
                                       data-detail-id={a.id}
@@ -1132,11 +1406,51 @@ export function App() {
                   </section>
                   <div className="footnote">
                     <ShieldCheck size={16} />
-                    <span>已签到账号自动跳过；登录失效和结果待确认会留在异常列表，等待处理。</span>
+                    <span>
+                      已签到账号自动跳过。登录失效或结果待核实的账号可在「待处理」中查看。
+                    </span>
                   </div>
+                  {allSitesView && (
+                    <div className="account-transfer">
+                      <div
+                        className="account-transfer-actions"
+                        role="group"
+                        aria-label="账号导入导出"
+                      >
+                        <button
+                          type="button"
+                          className="button secondary"
+                          aria-describedby="account-transfer-note"
+                          aria-disabled={Boolean(busy || !hasExportAccounts)}
+                          onClick={() => {
+                            if (!busy && hasExportAccounts) void exportAccounts();
+                          }}
+                        >
+                          <Download size={15} aria-hidden="true" /> 导出全部账号
+                        </button>
+                        <button
+                          type="button"
+                          className="button secondary"
+                          aria-describedby="account-transfer-note"
+                          aria-disabled={Boolean(busy)}
+                          onClick={() => {
+                            if (!busy) void importAccounts();
+                          }}
+                        >
+                          <Upload size={15} aria-hidden="true" /> 导入账号
+                        </button>
+                      </div>
+                      <p id="account-transfer-note">
+                        JSON 保存账号、身份关联和签到记录。换设备后请在对应身份重新登录。
+                      </p>
+                    </div>
+                  )}
                 </>
               )}
 
+              <div hidden={section !== 'models'}>
+                <ModelTesting snapshot={snapshot} />
+              </div>
               {section === 'history' && (
                 <RunHistory
                   snapshot={snapshot}
@@ -1384,8 +1698,8 @@ export function App() {
             <div>
               <dt>站点用户 ID</dt>
               <dd>
-                {current.remoteUserId || '尚未核验绑定'}
-                {current.needsBinding && current.remoteUserId && '（待核验）'}
+                {detailSitePage ? '使用当前浏览器身份登录' : current.remoteUserId || '尚未核验绑定'}
+                {!detailSitePage && current.needsBinding && current.remoteUserId && '（待核验）'}
               </dd>
             </div>
             <div>
@@ -1395,10 +1709,20 @@ export function App() {
           </dl>
           {typeof current.quota === 'number' && (
             <p className="helper">
-              站点剩余额度：{current.quota.toLocaleString()} quota（原始单位）
+              站点剩余额度：
+              {balancesHidden
+                ? '••••••'
+                : detailSite?.balanceUnit
+                  ? `${balanceAmount(current.quota / detailSite.balanceUnit.quotaPerUnit, detailSite.balanceUnit.currency)} ${detailSite.balanceUnit.currency}`
+                  : `${balanceAmount(current.quota)} quota（原始单位）`}
               {current.balanceUpdatedAt && (
                 <small className="cell-note">读取于 {time(current.balanceUpdatedAt)}</small>
               )}
+            </p>
+          )}
+          {current.balanceRefresh && (
+            <p className="helper">
+              余额读取：{current.balanceRefresh.message}（{time(current.balanceRefresh.at)}）
             </p>
           )}
           {current.siteId !== 'local-demo' && (
@@ -1437,13 +1761,13 @@ export function App() {
               }
             />
           )}
-          {current.message !== error && (
+          {!detailSitePage && current.message !== error && (
             <div className="detail-message">
               <CircleAlert size={18} />
               <p>{current.message}</p>
             </div>
           )}
-          {detailSite && (
+          {detailSite && !detailSitePage && (
             <p className="helper next-action">
               {needsManualCheck
                 ? '请先在身份窗口核对原站，再记录本周期的签到状态。'
@@ -1462,30 +1786,45 @@ export function App() {
             </div>
           )}
           <div className="detail-buttons">
-            {current.siteId !== 'local-demo' && detailSite?.kind !== 'manual' && (
-              <button
-                className="button secondary"
-                disabled={
-                  busy ||
-                  Boolean(current.archivedAt) ||
-                  (currentProfileOpen &&
-                    (!currentWindowOpen || detailSite?.kind === 'new-api-session'))
-                }
-                onClick={() =>
-                  void act(() => window.hub.bindAccount(current.id), '账号身份已核验并绑定。')
-                }
-              >
-                核验并绑定账号
-              </button>
-            )}
+            {current.siteId !== 'local-demo' &&
+              !detailSitePage &&
+              detailSite?.kind !== 'manual' && (
+                <button
+                  className="button secondary"
+                  disabled={
+                    busy ||
+                    Boolean(current.archivedAt) ||
+                    bindingRequiresClosedWindow(
+                      detailSite?.kind,
+                      currentProfileOpen,
+                      currentWindowOpen,
+                    )
+                  }
+                  onClick={() =>
+                    void act(() => window.hub.bindAccount(current.id), '账号身份已核验并绑定。')
+                  }
+                >
+                  核验并绑定账号
+                </button>
+              )}
             <button
               className="button primary"
               disabled={busy || Boolean(current.archivedAt)}
               onClick={() => void act(() => window.hub.openIdentity(current.id))}
             >
-              打开身份 / 重新登录
+              {detailSitePage ? '打开签到页' : '打开身份 / 重新登录'}
               <ArrowUpRight size={15} />
             </button>
+            {detailSitePageAction && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy}
+                onClick={() => void act(detailSitePageAction.run, detailSitePageAction.notice)}
+              >
+                {detailSitePageAction.label}
+              </button>
+            )}
             {canVerifyCurrent && (
               <button
                 className="button secondary"
@@ -1526,7 +1865,7 @@ export function App() {
               }
             />
           )}
-          {!current.archivedAt && (
+          {!current.archivedAt && !detailSitePage && (
             <section className="account-diagnostics">
               <h3>连接诊断</h3>
               <p>只检查连接和当前会话，不提交签到，也不解除待核实状态。</p>

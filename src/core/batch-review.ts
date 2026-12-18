@@ -9,7 +9,9 @@ const expectedLegacySkips = new Set([
 ]);
 
 export function skipNeedsReview(reason: CheckinSkip['reason']): boolean {
-  return !['archived', 'paused', 'completed', 'refreshed', 'manual-only'].includes(reason);
+  return !['archived', 'paused', 'completed', 'refreshed', 'manual-only', 'site-page'].includes(
+    reason,
+  );
 }
 
 export function itemNeedsReview(item: BatchItem): boolean {

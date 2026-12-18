@@ -6,9 +6,16 @@ import {
   nextAccountAction,
 } from '../src/core/account-management.ts';
 import { seedState } from '../src/core/seed.ts';
+import { chatflowsSite } from '../src/core/chatflows.ts';
 import { addSite, createAccount, migrateState, siteEntryUrl } from '../src/core/sites.ts';
 import { Scheduler } from '../src/core/scheduler.ts';
-import { canRecordManualCheckin, health } from '../src/core/health.ts';
+import {
+  canRecordManualCheckin,
+  health,
+  recordSitePageCheckin,
+  shiftDay,
+  undoSitePageCheckin,
+} from '../src/core/health.ts';
 import { exportAccountBackup, mergeAccountBackup } from '../src/core/account-backup.ts';
 
 test('rename changes display label only and rejects blank or excessive names', () => {
@@ -97,6 +104,63 @@ test('morning schedules move to 12:05 and existing afternoon schedules keep thei
     }
   }
 });
+
+test('ChatFlows AI uses its dedicated check-in page without duplicating existing identities', () => {
+  const state = seedState();
+  assert.equal(
+    siteEntryUrl(state.sites!.find((site) => site.id === chatflowsSite.id)!),
+    'https://ai.chatflowsai.com/custom/daily-checkin',
+  );
+  const legacySite = state.sites!.find((site) => site.id === chatflowsSite.id)!;
+  Object.assign(legacySite, {
+    id: 'legacy-chatflows',
+    entryPath: '/dashboard',
+    kind: 'new-api',
+    note: '旧版接口站点',
+  });
+  const account = createAccount(state, {
+    name: '已有账号',
+    siteId: legacySite.id,
+    identityId: state.profiles[0].id,
+    loginMethod: 'linuxdo',
+  });
+  const identityId = account.identityId;
+  const accountId = account.id;
+  migrateState(state);
+  migrateState(state);
+
+  const matches = state.sites!.filter((site) => site.origin === chatflowsSite.origin);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].id, 'legacy-chatflows');
+  assert.equal(matches[0].kind, 'manual');
+  assert.equal(matches[0].entryPath, '/custom/daily-checkin');
+  assert.equal(siteEntryUrl(matches[0]), 'https://ai.chatflowsai.com/custom/daily-checkin');
+  assert.equal(account.id, accountId);
+  assert.equal(account.identityId, identityId);
+  assert.equal(account.siteId, matches[0].id);
+
+  const scheduler = new Scheduler(
+    { state, save() {} },
+    {
+      execute: async () => {
+        throw new Error('the website button requires manual interaction');
+      },
+      verify: async () => null,
+    },
+  );
+  for (const scheduled of [false, true])
+    assert.equal(scheduler.skipReason(account, scheduled)?.reason, 'site-page');
+  account.checkin = { method: 'refresh', refreshCount: 3 };
+  assert.equal(scheduler.skipReason(account)?.reason, 'site-page');
+
+  const restored = mergeAccountBackup(seedState(), exportAccountBackup(state));
+  assert.deepEqual(restored.result, { added: 1, skipped: 0, siteConflicts: 0 });
+  const imported = restored.state.accounts.find((item) => item.id === accountId)!;
+  assert.equal(imported.identityId, identityId);
+  assert.equal(imported.siteId, chatflowsSite.id);
+  assert.equal(imported.loginMethod, 'linuxdo');
+  assert.equal(imported.enabled, true);
+});
 test('recovery instructions prioritize uncertain mutation over logged-in appearance', () => {
   const state = seedState();
   const a = state.accounts[0];
@@ -105,6 +169,78 @@ test('recovery instructions prioritize uncertain mutation over logged-in appeara
   assert.match(nextAccountAction(a, site, false), /自动重试保持暂停/);
   archiveAccount(a, true);
   assert.match(nextAccountAction(a, site, false), /恢复账号/);
+});
+
+test('a site-page check-in records success once without changing a paused or unbound account', () => {
+  const state = seedState();
+  const account = createAccount(state, {
+    siteId: chatflowsSite.id,
+    name: '手动签到账号',
+    loginMethod: 'manual',
+  });
+  const cycle = '2026-12-08';
+  const now = new Date('2026-12-08T04:35:00Z');
+  account.enabled = false;
+  account.needsBinding = true;
+  account.block = 'login';
+
+  assert.equal(recordSitePageCheckin(account, cycle, now), true);
+  assert.deepEqual(account.history, [
+    { key: cycle, outcome: 'success', at: now.toISOString(), manualCheck: 'checked' },
+  ]);
+  assert.equal(account.lastSuccessAt, now.toISOString());
+  assert.equal(account.enabled, false);
+  assert.equal(account.needsBinding, true);
+  assert.equal(account.block, 'login');
+  const saved = structuredClone(account);
+  assert.equal(recordSitePageCheckin(account, cycle, new Date('2026-12-08T06:00:00Z')), false);
+  assert.deepEqual(account, saved);
+
+  archiveAccount(account, true, now);
+  assert.throws(() => recordSitePageCheckin(account, '2026-12-09', now), /已归档/);
+  assert.throws(() => undoSitePageCheckin(account, cycle), /已归档/);
+  assert.deepEqual(account.history, saved.history);
+});
+
+test('undoing a site-page mark restores previous history and preserves later account settings', () => {
+  const state = seedState();
+  const account = createAccount(state, {
+    siteId: chatflowsSite.id,
+    name: '手动签到账号',
+    loginMethod: 'manual',
+  });
+  const cycle = '2026-12-08';
+  const now = new Date('2026-12-08T04:35:00Z');
+  account.history = Array.from({ length: 90 }, (_, index) => {
+    const key = shiftDay(cycle, index - 90);
+    return { key, outcome: 'success', at: `${key}T05:00:00Z` };
+  });
+  account.lastSuccessAt = account.history.at(-1)!.at;
+  const earlierHistory = structuredClone(account.history);
+  const earlierSuccess = account.lastSuccessAt;
+  assert.equal(undoSitePageCheckin(account, shiftDay(cycle, -1)), false);
+  assert.equal(recordSitePageCheckin(account, cycle, now), true);
+  assert.equal(account.history.length, 90);
+  account.enabled = false;
+  account.message = '稍后发生的网页加载错误';
+  assert.equal(undoSitePageCheckin(account, cycle), true);
+  assert.deepEqual(account.history, earlierHistory);
+  assert.equal(account.lastSuccessAt, earlierSuccess);
+  assert.equal(account.enabled, false);
+  assert.equal(account.message, '稍后发生的网页加载错误');
+  assert.equal(undoSitePageCheckin(account, cycle), false);
+
+  const unknownCycle = { key: cycle, outcome: 'unknown', at: now.toISOString() } as const;
+  account.history = [...earlierHistory.slice(1), unknownCycle];
+  account.block = 'uncertain';
+  account.quarantined = true;
+  account.message = '签到结果待核实';
+  assert.equal(recordSitePageCheckin(account, cycle, now), true);
+  assert.equal(undoSitePageCheckin(account, cycle), true);
+  assert.deepEqual(account.history.at(-1), unknownCycle);
+  assert.equal(account.block, 'uncertain');
+  assert.equal(account.quarantined, true);
+  assert.equal(account.message, '签到结果待核实');
 });
 
 test('account backup restores profile relationships, archive state, and check-in history', () => {

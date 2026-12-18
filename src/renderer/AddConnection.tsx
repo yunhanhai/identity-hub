@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Account, BrowserProfile, LoginMethod, Site, SiteInput } from '../core/types';
 import { defaultCheckin } from '../core/checkin-method';
+import { isChatflowsSite } from '../core/chatflows';
 import { CheckinSettings } from './CheckinSettings';
 
 type Field = 'name' | 'url' | 'identityId' | 'siteId' | 'newProfileName';
@@ -335,7 +336,7 @@ export function AddConnection({
           />
         )}
       </div>
-      {mode === 'account' && (
+      {mode === 'account' && !isChatflowsSite(target) && (
         <p className="helper">
           密码只在原站页面输入。
           {checkin.method === 'refresh'

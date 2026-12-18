@@ -51,6 +51,419 @@ summary:focus-visible {
 input {
   caret-color: var(--accent);
 }
+.model-testing {
+  padding: 24px;
+}
+.balance-overview {
+  margin: 22px 0;
+  padding: 22px;
+}
+.balance-heading,
+.balance-heading > div,
+.balance-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.balance-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.balance-heading .text-button,
+.balance-overview .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.balance-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 24px;
+  align-items: center;
+  padding: 22px 0;
+}
+.balance-reading > span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.balance-values {
+  display: flex;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.balance-values strong {
+  font-size: 27px;
+  line-height: 1.4;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.balance-values small {
+  font-size: 12px;
+  margin-left: 7px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.balance-reading p,
+.balance-foot p {
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--muted);
+}
+.balance-coverage {
+  display: flex;
+  gap: 12px;
+}
+.balance-coverage button {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 12px 16px;
+  min-width: 82px;
+  color: var(--ink);
+}
+.balance-coverage span {
+  font-size: 12px;
+}
+.balance-coverage strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.balance-coverage small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.balance-coverage button:hover {
+  border-color: var(--accent);
+}
+.balance-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.balance-foot .text-button {
+  flex-shrink: 0;
+  min-height: 32px;
+}
+.balance-sites {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.balance-site {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 18px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.balance-site-reading {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.balance-site-reading .text-button {
+  justify-self: start;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.balance-site-reading > span,
+.balance-site-time,
+.balance-site-amount small {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.balance-site-amount {
+  display: grid;
+  text-align: right;
+  gap: 4px;
+  align-content: start;
+  font-variant-numeric: tabular-nums;
+}
+.balance-site-amount strong {
+  overflow-wrap: anywhere;
+}
+.balance-unit-settings {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.balance-refresh-progress {
+  margin-top: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.balance-account-details {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.balance-account-details > summary {
+  cursor: pointer;
+  color: var(--accent);
+  min-height: 28px;
+}
+.balance-account-details ul {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0;
+}
+.balance-account-details li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.balance-account-name,
+.balance-account-value {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.balance-account-name .text-button {
+  justify-self: start;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.balance-account-details small {
+  color: var(--muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.balance-account-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.balance-account-message {
+  color: var(--muted);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.balance-account-details .button {
+  justify-self: end;
+}
+@media (max-width: 760px) {
+  .balance-account-details li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .balance-account-value {
+    text-align: left;
+  }
+  .balance-account-details .button {
+    justify-self: start;
+  }
+}
+.balance-unit-settings summary {
+  cursor: pointer;
+  color: var(--accent);
+  min-height: 28px;
+}
+.balance-unit-settings p,
+.balance-sites > .helper {
+  color: var(--muted);
+  line-height: 1.8;
+  font-size: 12px;
+  margin: 12px 0;
+}
+.balance-unit-settings form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.balance-unit-settings label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.balance-unit-settings input,
+.balance-unit-settings select {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  max-width: 100%;
+}
+@media (max-width: 1040px) {
+  .balance-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .balance-coverage {
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 760px) {
+  .balance-overview {
+    padding: 18px;
+    margin: 18px 0;
+  }
+  .balance-heading {
+    align-items: flex-start;
+  }
+  .balance-heading > div {
+    flex-wrap: wrap;
+  }
+  .balance-summary {
+    gap: 16px;
+    padding: 18px 0;
+  }
+  .balance-coverage {
+    gap: 8px;
+  }
+  .balance-coverage button {
+    min-width: 0;
+    flex: 1;
+    padding: 10px;
+  }
+  .balance-foot {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .balance-values strong {
+    font-size: 24px;
+  }
+  .balance-site {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .balance-site-amount {
+    text-align: left;
+  }
+  .balance-unit-settings form {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .balance-unit-settings input {
+    width: 100%;
+  }
+}
+.model-testing fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.model-testing legend {
+  font-size: 16px;
+  font-weight: 650;
+  margin-bottom: 20px;
+}
+.model-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.model-wide {
+  grid-column: 1 / -1;
+}
+.model-testing .setting-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  justify-content: normal;
+  gap: 8px;
+  margin: 0 0 16px;
+  min-width: 0;
+}
+.model-testing input:not([type='checkbox']),
+.model-testing select,
+.model-testing textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 10px 12px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+}
+.model-testing textarea {
+  resize: vertical;
+  line-height: 1.7;
+  outline-offset: 3px;
+}
+.model-testing textarea:focus-visible {
+  outline: 3px solid #b87518;
+}
+.model-testing .helper {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  margin: 8px 0 20px;
+}
+.model-request-preview {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  line-height: 1.7;
+}
+.model-request-preview code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 8px 0;
+}
+.model-request-preview p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.model-test-output {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.model-test-output > p {
+  margin-top: 12px;
+  line-height: 1.7;
+}
+.model-test-output dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.model-test-output dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.model-test-output dd {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.model-test-output pre {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 480px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.8;
+}
+@media (max-width: 760px) {
+  .model-testing {
+    padding: 18px;
+  }
+  .model-fields,
+  .model-test-output dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 button {
   transition:
     background 0.15s var(--ease),
@@ -261,15 +674,12 @@ main {
   margin-top: 9px;
   line-height: 1.6;
 }
-.account-workbench-heading:has(+ .account-transfer) {
-  margin-bottom: 16px;
-}
 .account-transfer {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 14px;
-  margin-bottom: 22px;
+  margin-top: 22px;
 }
 .account-transfer-actions {
   display: flex;
@@ -312,6 +722,22 @@ main {
   display: flex;
   align-items: center;
   gap: 9px;
+}
+.overview-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: inherit;
+}
+.overview-filter:hover,
+.overview-filter[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 .overview-line b {
   font-size: 18px;
@@ -692,6 +1118,7 @@ input[type='checkbox'] {
 }
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 13px;
@@ -709,6 +1136,10 @@ input[type='checkbox'] {
 }
 .row-actions button:hover {
   color: #123e2f;
+}
+.row-actions .row-next-action {
+  color: var(--accent);
+  font-weight: 650;
 }
 .row-actions-heading {
   text-align: right;
@@ -809,6 +1240,13 @@ input[type='checkbox'] {
   display: grid;
   place-items: center;
   color: inherit;
+}
+.message .notice-action {
+  min-height: 28px;
+  padding-inline: 8px;
+  border-radius: 5px;
+  text-decoration: underline;
+  white-space: nowrap;
 }
 .message.error {
   background: #faeae7;

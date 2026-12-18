@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Account, LoginProvider, Outcome, Repository, Site } from '../core/types.ts';
 import { siteFor, isSiteOrigin, isLoopbackHost, siteEntryUrl } from '../core/sites.ts';
 import { dayKey, applyOutcome } from '../core/health.ts';
+import { recordQuota } from '../core/balances.ts';
 import {
   anyRouterOutcome,
   readFailure,
@@ -435,8 +436,7 @@ export class RemoteIdentities {
       a.remoteUserId = user.id;
       delete a.needsBinding;
       if (!unresolved) a.block = null;
-      a.quota = user.quota;
-      a.balanceUpdatedAt = new Date().toISOString();
+      recordQuota(a, user.quota);
       a.message = unresolved
         ? '账号身份已确认，但此前签到结果仍待核实；自动重试保持暂停'
         : `已核验用户 ID ${user.id}；可关闭身份窗口后签到`;
@@ -462,6 +462,18 @@ export class RemoteIdentities {
       if (!a.remoteUserId || a.needsBinding) a.sessionOrigin = previousOrigin;
       throw error;
     }
+  }
+  async readBalance(a: Account): Promise<number> {
+    if (this.isProfileOpen(a.identityId))
+      throw new Error('请先关闭该身份的所有站点窗口，再刷新余额。');
+    if (!a.remoteUserId || a.needsBinding) throw new Error('请先登录并核验绑定账号。');
+    return this.withPage(a, async (page) => {
+      const info = await this.inspect(page, a);
+      if ('status' in info) throw new Error(info.message);
+      if (typeof info.quota !== 'number' || !Number.isFinite(info.quota))
+        throw new Error('本站未返回有效余额，保留上次读数。');
+      return info.quota;
+    });
   }
   async execute(a: Account, signal?: AbortSignal): Promise<Outcome> {
     const site = siteFor(this.repo.state, a);
@@ -722,8 +734,7 @@ export class RemoteIdentities {
       return await this.withPage(a, async (page) => {
         const info = await this.inspect(page, a);
         if ('status' in info) return info;
-        a.quota = info.quota;
-        a.balanceUpdatedAt = new Date().toISOString();
+        recordQuota(a, info.quota);
         if (proof) {
           this.proofs.delete(a.id);
           return {

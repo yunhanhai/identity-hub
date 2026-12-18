@@ -1,5 +1,6 @@
 import type { Account, Site } from './types.ts';
 import { checkinUnavailable } from './checkin-method.ts';
+import { chatflowsSite, isChatflowsSite } from './chatflows.ts';
 
 export function renameAccount(account: Account, name: unknown): void {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 60)
@@ -24,6 +25,7 @@ export function nextAccountAction(
   profileOpen = windowOpen,
 ): string {
   if (account.archivedAt) return '恢复账号后核查登录状态，再按需启用签到。';
+  if (isChatflowsSite(site)) return chatflowsSite.note;
   if (account.block === 'uncertain' && !account.needsBinding)
     return '先核实签到状态。若原站没有查询接口，需在身份窗口查看结果；自动重试保持暂停。';
   if (profileOpen && !windowOpen)

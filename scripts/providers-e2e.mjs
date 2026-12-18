@@ -224,7 +224,9 @@ try {
           b.id,
         ),
       );
-      await page.evaluate((id) => window.hub.bindAccount(id), b.id);
+      const accountRow = page.locator(`[data-account="${b.id}"]`);
+      await accountRow.getByRole('button', { name: '核验并绑定账号', exact: true }).press('Enter');
+      await page.getByRole('status').getByText('账号身份已核验并绑定。').waitFor();
       await closeIdentity(b.id);
       assert.equal((await state()).accounts.find((x) => x.id === a.id).remoteUserId, '101');
       assert.equal((await state()).accounts.find((x) => x.id === b.id).remoteUserId, '202');
@@ -869,7 +871,7 @@ try {
       );
       assert.ok(healthy.items.every((i) => i.status === 'success'));
       assert.ok(!fixture.attempts.has('101'));
-      await page.getByRole('button', { name: /查看剩余未完成（1）/ }).click();
+      await page.getByRole('button', { name: /查看可签到（1）/ }).click();
       const row = page.locator(`[data-account="${a.id}"]`);
       assert.equal(await page.locator('[data-account]').count(), 1);
       await row.getByRole('checkbox').check();
@@ -1041,6 +1043,135 @@ try {
     await page.screenshot({ path: resolve('.impeccable/review/superapi.png'), fullPage: true });
     assert.equal((await state()).sites.find((s) => s.id === 'superapi').kind, 'new-api-session');
   });
+  await note(
+    'ChatFlows AI opens its dedicated page and saves a user-confirmed daily result',
+    async () => {
+      const url = 'https://ai.chatflowsai.com/custom/daily-checkin';
+      await page.getByRole('button', { name: /ChatFlows AI.*个账号/ }).click();
+      await page.getByRole('button', { name: '添加账号', exact: true }).click();
+      await page.getByLabel('浏览器身份', { exact: true }).selectOption({ label: '普通' });
+      await page.getByLabel('账号备注', { exact: true }).fill('专用签到测试');
+      assert.equal(await page.getByLabel('签到方式', { exact: true }).count(), 0);
+      await page.getByRole('button', { name: '关联账号', exact: true }).click();
+      await page.getByRole('button', { name: '关闭账号详情', exact: true }).click();
+      const { id, identityId } = (await state()).accounts.find(
+        (account) => account.siteId === 'chatflows',
+      );
+      await app.evaluate(
+        (_, { identityId, url }) => {
+          const session = globalThis.__hubTest.remote.session({ identityId });
+          session.protocol.handle('https', (request) =>
+            request.url === url
+              ? new Response('<title>专用签到测试</title>', {
+                  headers: { 'Content-Type': 'text/html' },
+                })
+              : new Response(null, { status: 404 }),
+          );
+        },
+        { identityId, url },
+      );
+      try {
+        const row = page.locator(`[data-account="${id}"]`);
+        await row.getByText(/每天 12:00 后/).waitFor();
+        assert.ok(await row.getByRole('checkbox').isDisabled());
+        await row.getByRole('button', { name: '打开签到页', exact: true }).press('Enter');
+        await waitForSite(id, new URL(url).origin);
+        const opened = await app.evaluate(
+          (_, { id, identityId }) => {
+            const { remote } = globalThis.__hubTest;
+            const web = remote.windows.get(id).web;
+            return {
+              url: web.getURL(),
+              sameSession: web.session === remote.session({ identityId }),
+            };
+          },
+          { id, identityId },
+        );
+        assert.deepEqual(opened, { url, sameSession: true });
+        await closeIdentity(id);
+        await run(id);
+        const [item] = (await state()).batches.at(-1).items;
+        assert.equal(item.status, 'skipped');
+        assert.equal(item.skipReason, 'site-page');
+
+        const cycle = (await state()).accounts.find((account) => account.id === id).cycleKey;
+        const mark = row.getByRole('button', { name: '标记今日已签到', exact: true });
+        const pending = page.getByRole('button', { name: /^待处理 1$/, exact: true }).first();
+        await pending.press('Enter');
+        await mark.press('Enter');
+        await row.waitFor({ state: 'hidden' });
+        const results = page.getByRole('region', { name: '签到账号筛选结果' });
+        assert.ok(await results.evaluate((el) => el === document.activeElement));
+        const undoFromNotice = page
+          .getByRole('status')
+          .getByRole('button', { name: '撤回', exact: true });
+        await undoFromNotice.press('Enter');
+        await mark.waitFor();
+        await page.getByText('已撤回今日的手动标记。', { exact: true }).waitFor();
+        assert.equal((await state()).checkinSkips[id].reason, 'site-page');
+        assert.equal(
+          (await state()).accounts.find((account) => account.id === id).history.length,
+          0,
+        );
+        await mark.press('Enter');
+        await row.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: /^全部账号/ }).click();
+        await row.getByText('已签到（手动标记）', { exact: true }).waitFor();
+        assert.equal(await mark.count(), 0);
+        const undo = row.getByRole('button', { name: '撤回今日标记', exact: true });
+        await undo.waitFor();
+        const saved = (await state()).accounts.find((account) => account.id === id);
+        assert.equal(saved.todayManualCheck, 'checked');
+        assert.deepEqual(
+          saved.history.map(({ key, outcome }) => [key, outcome]),
+          [[cycle, 'success']],
+        );
+        await page.evaluate(
+          ({ id, cycle }) => window.hub.recordManualCheckin(id, cycle, 'checked'),
+          {
+            id,
+            cycle,
+          },
+        );
+        assert.deepEqual(
+          (await state()).accounts.find((account) => account.id === id).history,
+          saved.history,
+        );
+        await app.evaluate(() => {
+          const { scheduler } = globalThis.__hubTest;
+          const now = scheduler.now.bind(scheduler);
+          scheduler.now = () => new Date(now().getTime() + 86400000);
+          scheduler.persist();
+        });
+        await mark.waitFor();
+        assert.equal(await undo.count(), 0);
+        await assert.rejects(
+          () =>
+            page.evaluate(({ id, cycle }) => window.hub.recordManualCheckin(id, cycle, 'checked'), {
+              id,
+              cycle,
+            }),
+          /站点签到周期已更新/,
+        );
+        await assert.rejects(
+          () =>
+            page.evaluate(({ id, cycle }) => window.hub.undoSitePageCheckin(id, cycle), {
+              id,
+              cycle,
+            }),
+          /站点签到周期已更新/,
+        );
+        assert.deepEqual(
+          (await state()).accounts.find((account) => account.id === id).history,
+          saved.history,
+        );
+      } finally {
+        await app.evaluate((_, identityId) => {
+          globalThis.__hubTest.remote.session({ identityId }).protocol.unhandle('https');
+        }, identityId);
+      }
+    },
+  );
   await note('new accounts and site definitions survive restart', async () => {
     await app.evaluate(() => globalThis.__hubTest.store.save());
     await app.close();
@@ -1048,6 +1179,15 @@ try {
     const dataText = await app.evaluate(() => JSON.stringify(globalThis.__hubTest.store.state));
     assert.equal(dataText.includes('ephemeral-'), false);
     assert.equal(JSON.parse(dataText).accounts.filter((x) => x.siteId === siteId).length, 2);
+    const chatflows = JSON.parse(dataText).accounts.find((x) => x.siteId === 'chatflows');
+    assert.equal(chatflows.history[0].outcome, 'success');
+    assert.equal(chatflows.history[0].manualCheck, 'checked');
+    await page.getByRole('button', { name: /ChatFlows AI.*个账号/ }).click();
+    const chatflowsRow = page.locator(`[data-account="${chatflows.id}"]`);
+    await chatflowsRow.getByRole('button', { name: '撤回今日标记', exact: true }).press('Enter');
+    await chatflowsRow.getByRole('button', { name: '标记今日已签到', exact: true }).waitFor();
+    assert.equal((await state()).checkinSkips[chatflows.id].reason, 'site-page');
+    await page.evaluate((id) => window.hub.archiveAccount(id, true), chatflows.id);
     assert.equal(JSON.parse(dataText).sites.find((s) => s.id === siteId).origin, fixture.origin);
     assert.equal(
       JSON.parse(dataText).accounts.find((x) => x.id === a.id).checkin.method,

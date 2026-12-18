@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { checkinLabels, checkinUnavailable, refreshIntervalSeconds } from '../core/checkin-method';
+import { chatflowsSite, isChatflowsSite } from '../core/chatflows';
 import type {
   CheckinMethod,
   CheckinPreference,
@@ -26,6 +27,7 @@ export function CheckinSettings({
   changeManualOnly: (value: boolean) => void;
 }) {
   const hint = useId();
+  if (isChatflowsSite(site)) return <p className="helper">{chatflowsSite.note}</p>;
   const unavailable = checkinUnavailable({ checkin: value, loginMethod: login }, site.kind);
   const help =
     unavailable ??

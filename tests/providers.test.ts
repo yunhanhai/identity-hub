@@ -187,7 +187,10 @@ test('migration preserves partition IDs, bindings, pending results and archived 
   migrateState(state);
   assert.deepEqual(state.profiles, profiles);
   assert.equal(JSON.stringify(state.accounts), before);
-  assert.equal((state as State).sites?.length, 4);
+  assert.deepEqual(
+    (state as State).sites?.map((site) => site.id),
+    ['local-demo', 'anyrouter', 'air-outer', 'superapi', 'chatflows'],
+  );
   assert.equal(state.schemaVersion, 4);
   assert.equal(profiles.find((p) => p.id === a.identityId)?.name, '工作');
   assert.equal(profiles.find((p) => p.id === b.identityId)?.name, '工作（2）');
